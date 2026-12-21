@@ -1,0 +1,112 @@
+#!/bin/bash
+set -euo pipefail
+
+gadget=/sys/kernel/config/usb_gadget/pecm30
+phase=initialise
+
+usb_phase() {
+    phase="$1"
+    echo "USB gadget phase: $phase"
+}
+
+usb_report() {
+    local controller role found=0
+    echo "USB gadget diagnostics: phase=$phase"
+    if [[ -r $gadget/UDC && -f $gadget/UDC ]]; then
+        printf 'bound UDC: '
+        cat "$gadget/UDC" || true
+    fi
+    for controller in /sys/class/udc/*; do
+        [[ -e $controller ]] || continue
+        found=1
+        echo "UDC: ${controller##*/}"
+        [[ ! -r $controller/state ]] || cat "$controller/state" || true
+        readlink -f "$controller/device/driver" || true
+    done
+    [[ $found -ne 0 ]] || echo "UDC: none"
+    for role in /sys/class/usb_role/*/role; do
+        [[ -r $role ]] || continue
+        printf 'USB role (%s): ' "$role"
+        cat "$role" || true
+    done
+}
+
+trap 'result=$?; echo "USB gadget failed: phase=$phase rc=$result" >&2; usb_report >&2; exit "$result"' ERR
+
+case "${1:-}" in
+    stop)
+        usb_phase unbind
+        [[ ! -f $gadget/UDC ]] || printf '\n' > "$gadget/UDC"
+        exit 0
+        ;;
+    start) ;;
+    *) echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac
+usb_phase configfs
+mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config
+usb_phase identity
+serial=
+for node in /sys/firmware/devicetree/base/firmware/android/serialno \
+    /sys/firmware/devicetree/base/chosen/serialno \
+    /sys/firmware/devicetree/base/serial-number; do
+    [[ -r $node ]] || continue
+    serial=$(tr -d '\000' < "$node")
+    [[ -z $serial ]] || break
+done
+if [[ -z $serial ]]; then
+    for token in $(cat /proc/cmdline); do
+        case "$token" in
+            androidboot.serialno=*|oplusboot.serialno=*) serial=${token#*=}; break ;;
+        esac
+    done
+fi
+[[ -n $serial ]] || serial="PECM30-$(cat /etc/machine-id)"
+[[ $serial =~ ^[[:alnum:]_-]{1,64}$ ]] || { echo "invalid USB serial" >&2; exit 1; }
+usb_phase create-gadget
+mkdir -p "$gadget"
+if [[ -f $gadget/UDC && -n $(cat "$gadget/UDC") ]]; then
+    if [[ ! -d $gadget/functions/acm.usb0 || ! -L $gadget/configs/c.1/acm.usb0 ]]; then
+        echo "Bound gadget is missing its ACM function or configuration link" >&2
+        usb_report >&2
+        exit 1
+    fi
+    echo "USB ACM gadget is already bound"
+    usb_report
+    exit 0
+fi
+printf '0x18d1\n' > "$gadget/idVendor"
+printf '0x4ee7\n' > "$gadget/idProduct"
+printf '0x0200\n' > "$gadget/bcdUSB"
+printf '0xef\n' > "$gadget/bDeviceClass"
+printf '0x02\n' > "$gadget/bDeviceSubClass"
+printf '0x01\n' > "$gadget/bDeviceProtocol"
+mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409"
+printf '%s\n' "$serial" > "$gadget/strings/0x409/serialnumber"
+printf 'OPPO\n' > "$gadget/strings/0x409/manufacturer"
+printf 'OPPO A53 5G Mainline\n' > "$gadget/strings/0x409/product"
+printf 'ACM+ECM\n' > "$gadget/configs/c.1/strings/0x409/configuration"
+printf '500\n' > "$gadget/configs/c.1/MaxPower"
+usb_phase create-acm
+mkdir -p "$gadget/functions/acm.usb0"
+usb_phase create-ecm
+mkdir -p "$gadget/functions/ecm.usb0"
+usb_phase link-functions
+for function in acm.usb0 ecm.usb0; do
+    [[ -L $gadget/configs/c.1/$function ]] || \
+        ln -s "$gadget/functions/$function" "$gadget/configs/c.1/$function"
+done
+usb_phase wait-udc
+for ((attempt=0; attempt<30; attempt++)); do
+    for udc in /sys/class/udc/*; do
+        [[ -e $udc ]] || continue
+        usb_phase bind-udc
+        printf '%s\n' "${udc##*/}" > "$gadget/UDC"
+        echo "USB ACM+ECM bound; serial=$serial; udc=${udc##*/}"
+        usb_report
+        exit 0
+    done
+    sleep 1
+done
+echo "USB device controller did not appear" >&2
+usb_report >&2
+exit 1

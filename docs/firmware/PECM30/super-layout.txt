@@ -1,0 +1,117 @@
+Slot 0:
+Metadata version: 10.0
+Metadata size: 1252 bytes
+Metadata max size: 65536 bytes
+Metadata slot count: 2
+Header flags: none
+Partition table:
+------------------------
+  Name: vendor
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 940903 linear super 2048
+------------------------
+  Name: system
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 3921127 linear super 944128
+------------------------
+  Name: product
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 4119 linear super 4866048
+------------------------
+  Name: odm
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 1538911 linear super 4872192
+------------------------
+  Name: my_product
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 393311 linear super 6412288
+------------------------
+  Name: my_engineering
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6807552
+------------------------
+  Name: my_stock
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6809600
+------------------------
+  Name: my_heytap
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6811648
+------------------------
+  Name: my_company
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6813696
+------------------------
+  Name: my_carrier
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6815744
+------------------------
+  Name: my_region
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6817792
+------------------------
+  Name: my_preload
+  Group: main
+  Attributes: readonly
+  Extents:
+    0 .. 679 linear super 6819840
+------------------------
+  Name: my_manifest
+  Group: main
+  Attributes: readonly
+  Extents:
+------------------------
+Super partition layout:
+------------------------
+super: 2048 .. 942952: vendor (940904 sectors)
+super: 944128 .. 4865256: system (3921128 sectors)
+super: 4866048 .. 4870168: product (4120 sectors)
+super: 4872192 .. 6411104: odm (1538912 sectors)
+super: 6412288 .. 6805600: my_product (393312 sectors)
+super: 6807552 .. 6808232: my_engineering (680 sectors)
+super: 6809600 .. 6810280: my_stock (680 sectors)
+super: 6811648 .. 6812328: my_heytap (680 sectors)
+super: 6813696 .. 6814376: my_company (680 sectors)
+super: 6815744 .. 6816424: my_carrier (680 sectors)
+super: 6817792 .. 6818472: my_region (680 sectors)
+super: 6819840 .. 6820520: my_preload (680 sectors)
+------------------------
+Block device table:
+------------------------
+  Partition name: super
+  First sector: 2048
+  Size: 8589934592 bytes
+  Flags: none
+------------------------
+Group table:
+------------------------
+  Name: default
+  Maximum size: 0 bytes
+  Flags: none
+------------------------
+  Name: main
+  Maximum size: 8587837440 bytes
+  Flags: none
+------------------------

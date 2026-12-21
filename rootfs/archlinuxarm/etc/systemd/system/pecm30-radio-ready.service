@@ -1,0 +1,17 @@
+[Unit]
+Description=PECM30 registered no-data radio acceptance
+Requires=pecm30-radio-start.service pecm30-gsm-mux.service ModemManager.service
+PartOf=ModemManager.service
+After=pecm30-radio-start.service pecm30-gsm-mux.service ModemManager.service
+ConditionKernelCommandLine=pecm30.radio=1
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /var/lib/pecm30-radio-startup/pecm30-radio-boot.py --verify-registration
+TimeoutStartSec=150
+Restart=no
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# PECM30domestic_11_C.05_2021123013430000/preloader.img: 0x628fc bytes
+
+# PECM30domestic_11_C.05_2021123013430000/lk.img: 0x123670 bytes
+WRAPPED-PAYLOAD magic=0x58881688 size=0xfa618 name=lk loadaddr=0xffffffff mode=0xffffffff
+
+# PECM30domestic_11_C.05_2021123013430000/tee1.img: 0xed2e0 bytes
+WRAPPED-PAYLOAD magic=0x58881688 size=0x35e00 name=atf loadaddr=0xffffffff mode=0x0
+
+# PECM30domestic_11_C.05_2021123013430000/gz1.img: 0x100580 bytes
+WRAPPED-PAYLOAD magic=0x58881688 size=0xff510 name=gz loadaddr=0xffffffff mode=0x0
+
+# docs/firmware/PECM30/lk/lk.img: 0x500000 bytes
+WRAPPED-PAYLOAD magic=0x58881688 size=0x1341b8 name=lk loadaddr=0xffffffff mode=0xffffffff

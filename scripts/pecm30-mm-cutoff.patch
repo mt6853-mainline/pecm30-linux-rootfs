@@ -1,0 +1,122 @@
+--- a/src/mm-iface-modem-voice.c
++++ b/src/mm-iface-modem-voice.c
+@@ -1846,7 +1846,9 @@
+             &ctx->audio_port,
+             &ctx->audio_format,
+             &error)) {
+-        mm_obj_warn (self, "couldn't setup in-call audio channel: %s", error->message);
++        if (!g_task_get_cancellable (task) || !g_cancellable_is_cancelled (g_task_get_cancellable (task)) ||
++            !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            mm_obj_warn (self, "couldn't setup in-call audio channel: %s", error->message);
+         g_clear_error (&error);
+     }
+ 
+@@ -1905,6 +1907,8 @@
+     case IN_CALL_SETUP_STEP_AUDIO_CHANNEL:
+         if (MM_IFACE_MODEM_VOICE_GET_IFACE (self)->setup_in_call_audio_channel &&
+             MM_IFACE_MODEM_VOICE_GET_IFACE (self)->setup_in_call_audio_channel_finish) {
++            if (g_task_get_cancellable (task))
++                g_object_set_data (G_OBJECT (g_task_get_cancellable (task)), "mm-voice-audio-started", GINT_TO_POINTER (1));
+             MM_IFACE_MODEM_VOICE_GET_IFACE (self)->setup_in_call_audio_channel (
+                 self,
+                 (GAsyncReadyCallback) setup_in_call_audio_channel_ready,
+@@ -2101,6 +2105,7 @@
+     GCancellable      *cleanup_cancellable;
+     gboolean           in_call_state;
+     gboolean           check_again;
++    gboolean           cleanup_deferred;
+     MMPort            *audio_port;
+     MMCallAudioFormat *audio_format;
+ } InCallEventContext;
+@@ -2238,6 +2243,13 @@
+ }
+ 
+ static void
++begin_in_call_cleanup (MMIfaceModemVoice *self, InCallEventContext *ctx)
++{
++    ctx->cleanup_cancellable = g_cancellable_new ();
++    in_call_cleanup (self, ctx->cleanup_cancellable, (GAsyncReadyCallback) in_call_cleanup_ready, NULL);
++}
++
++static void
+ in_call_setup_ready (MMIfaceModemVoice *self,
+                      GAsyncResult      *res)
+ {
+@@ -2258,6 +2270,11 @@
+     }
+ 
+     g_clear_object (&ctx->setup_cancellable);
++    if (ctx->cleanup_deferred) {
++        ctx->cleanup_deferred = FALSE;
++        begin_in_call_cleanup (self, ctx);
++        return;
++    }
+     if (ctx->check_again)
+         call_state_changed (self);
+ }
+@@ -2282,18 +2299,22 @@
+ 
+     mm_call_list_foreach (list, (MMCallListForeachFunc) call_list_foreach_count_in_call, &n_calls_in_call);
+ 
+-    /* Need to setup in-call events? */
+-    if (n_calls_in_call > 0 && !ctx->in_call_state) {
+-        /* if setup already ongoing, do nothing */
+-        if (ctx->setup_cancellable)
+-            goto out;
+-
+-        /* cancel ongoing cleanup if any */
+-        if (ctx->cleanup_cancellable) {
+-            g_cancellable_cancel (ctx->cleanup_cancellable);
+-            g_clear_object (&ctx->cleanup_cancellable);
++    if (ctx->setup_cancellable || ctx->cleanup_cancellable) {
++        ctx->check_again = TRUE;
++        if (!n_calls_in_call && ctx->setup_cancellable && !ctx->cleanup_cancellable &&
++            !g_cancellable_is_cancelled (ctx->setup_cancellable) &&
++            g_object_get_data (G_OBJECT (self), "mm-voice-early-cleanup-v1")) {
++            ctx->cleanup_deferred = !g_object_get_data (G_OBJECT (ctx->setup_cancellable), "mm-voice-audio-started");
++            g_cancellable_cancel (ctx->setup_cancellable);
++            if (!ctx->cleanup_deferred)
++                begin_in_call_cleanup (self, ctx);
+         }
++        goto out;
++    }
++    ctx->check_again = FALSE;
+ 
++    /* Need to setup in-call events? */
++    if (n_calls_in_call > 0 && !ctx->in_call_state) {
+         /* run setup */
+         mm_obj_dbg (self, "setting up in-call state...");
+         ctx->setup_cancellable = g_cancellable_new ();
+@@ -2303,20 +2324,9 @@
+ 
+     /* Need to cleanup in-call events? */
+     if (n_calls_in_call == 0 && ctx->in_call_state) {
+-        /* if cleanup already ongoing, do nothing */
+-        if (ctx->cleanup_cancellable)
+-            goto out;
+-
+-        /* cancel ongoing setup if any */
+-        if (ctx->setup_cancellable) {
+-            g_cancellable_cancel (ctx->setup_cancellable);
+-            g_clear_object (&ctx->setup_cancellable);
+-        }
+-
+         /* run cleanup */
+         mm_obj_dbg (self, "cleaning up in-call state...");
+-        ctx->cleanup_cancellable = g_cancellable_new ();
+-        in_call_cleanup (self, ctx->cleanup_cancellable, (GAsyncReadyCallback) in_call_cleanup_ready, NULL);
++        begin_in_call_cleanup (self, ctx);
+         goto out;
+     }
+ 
+@@ -2333,6 +2343,10 @@
+     ctx = get_in_call_event_context (self);
+     if (ctx->setup_cancellable || ctx->cleanup_cancellable) {
+         ctx->check_again = TRUE;
++        if (ctx->setup_cancellable && !ctx->cleanup_cancellable && !ctx->check_id &&
++            !g_cancellable_is_cancelled (ctx->setup_cancellable) &&
++            g_object_get_data (G_OBJECT (self), "mm-voice-early-cleanup-v1"))
++            ctx->check_id = g_idle_add_full (G_PRIORITY_HIGH, (GSourceFunc) call_list_check_in_call_events, self, NULL);
+         return;
+     }
+     ctx->check_again = FALSE;

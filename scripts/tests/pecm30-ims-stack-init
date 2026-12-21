@@ -1,0 +1,67 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin LC_ALL=C HOME=/run
+test "$(cat /proc/1/comm 2>/dev/null || true)" != systemd
+test "$$" = 1
+umask 077
+mount -t proc proc /proc
+trap 'python3 -IB -c "import ctypes; ctypes.CDLL(None).reboot(0x4321fedc)"' EXIT
+python3 -IB - <<'PY'
+import os,stat
+from pathlib import Path
+for line in Path('/proc/partitions').read_text().splitlines():
+    if line.split() and line.split()[-1] in ('vda1','vda2','vda3','vda4','vda5'):
+        major,minor,blocks,name=line.split()
+        os.mknod('/dev/'+name,stat.S_IFBLK|0o600,os.makedev(int(major),int(minor)))
+PY
+mkdir -p /dev/disk/by-partlabel
+index=0
+for name in nvram nvdata nvcfg protect1 protect2; do
+    index=$((index+1))
+    test -b /dev/vda$index
+    ln -s /dev/vda$index /dev/disk/by-partlabel/$name
+done
+before=$(stat -Lc %i /proc/self/ns/net)
+profile=volte-sms
+limit=100
+plugin=9fd9741fd677c4bc906ff1a9cc59732f09e5f4e9686a2278619618bca7bd8700
+if grep -qw guest_nr=1 /proc/cmdline; then profile=volte-vonr-sms; fi
+if grep -qw guest_nr=2 /proc/cmdline; then profile=detach; fi
+if grep -qw ims_speech_replay=1 /proc/cmdline; then
+    test -f /run/speech_replay.ko
+    plugin=38d158e9276337c802be858976f71ead4f16c67ae3dbc1bf6e216e6133d2d8db
+    if test -f /run/handoff; then plugin=5831623c58fbcad67d89c6a557dab316922c036758f6bd5f0aff882b28c18491; fi
+    if test -f /run/readback; then
+        mkdir /dev/pts
+        mount -t devpts -o newinstance,ptmxmode=0666 devpts /dev/pts
+        ln -s pts/ptmx /dev/ptmx
+        plugin=2baa0bb3c016c321987200360d7ab2adaa011911c2cc68e24c42022397291272
+        if test -f /run/admission.py; then plugin=ad03e7b3f7bd2702887185bb2f5ccbe14470a80a9f29dbc66c7a9647c225bb7b; fi
+        if test -f /run/smsqueue; then plugin=0e48890d6151c6cf7d32ddb2d2ff2595399c7c5406160bcdc7ace3a9adf2e76d; fi
+        if test -f /run/alive; then plugin=1d0126d23580be39735954fa7d8abf900f46454b58ef8e0e63b57116c77fb4b9; fi
+        if test -f /run/match; then plugin=d42efbcd2717552301bfdc6c57578a0421fe67ed33bf0d3236f06b17efc61dbb; fi
+        if test -f /run/vops-order; then plugin=2484226d24f05d7a0537432c6b8751c91f04a353b45d397a8ebaf24e0178b64f; fi
+        if test -f /run/regrant; then plugin=469237a4c0bc1f085e4640f3fdd62dfe764cbded3534e42d73507137f7037d56; fi
+        if test -f /run/vops-gate; then plugin=f726334fe1799892ab988633893dfc5cb6a88a6d9ae155b1f54122c33fb9e18b; fi
+        if test -f /run/vops-probe; then
+            plugin=30e6f6b41c282cb68532fa6df3af57ec343b6fad401ff7759bb6f6dd5d3a1b2d
+            profile=vops-probe
+        fi
+        if test -f /run/fastcall; then plugin=e881b2aee2ce7476ae6b074445f7b73d3ba3e03691f209d0bbdf3d561c0f8cdd; fi
+        if test -f /run/settle; then
+            plugin=9bc93bb4d1b1e152d05e9c9a12b1d640d89440f13ee3123182895a58d73f81b2
+            profile=readback
+            limit=165
+        fi
+        if grep -qw guest_nr=3 /proc/cmdline; then profile=readback; limit=165; fi
+        if test -f /run/recheck && test "$profile" = readback; then profile=vops-recovered; limit=100; fi
+    fi
+    mkdir /real
+    mount -t sysfs sysfs /real
+    if test "$profile" = detach; then
+        if test -f /run/alive; then profile=vops-lost; else profile=owner-lost; fi
+    fi
+fi
+echo "IMS-GUEST #305 $profile start"
+unshare --net timeout -k 1 "$limit" /usr/bin/bash /run/runner "$plugin" "$before" "$profile"
+echo "IMS-GUEST $profile pass"

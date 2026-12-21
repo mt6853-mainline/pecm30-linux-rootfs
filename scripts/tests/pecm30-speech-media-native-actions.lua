@@ -1,0 +1,7 @@
+local gate = assert(Plugin.find("pecm30-speech-media-gate"))
+local generation = gate:call("bind-monitor", "pecm30-alsa-0.5.19-media-gate-v1")
+assert(type(generation) == "number" and generation > 0)
+assert(gate:call("bind-card", generation, 5, "mt6853mt6359"))
+assert(gate:call("media-allowed"))
+assert(not gate:call("unbind-card", generation - 1, 5))
+assert(not gate:call("unbind-monitor", generation - 1))

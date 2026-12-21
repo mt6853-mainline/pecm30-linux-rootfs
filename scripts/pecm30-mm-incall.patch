@@ -1,0 +1,49 @@
+--- a/src/mm-iface-modem-voice.c
++++ b/src/mm-iface-modem-voice.c
+@@ -2100,6 +2100,7 @@
+     GCancellable      *setup_cancellable;
+     GCancellable      *cleanup_cancellable;
+     gboolean           in_call_state;
++    gboolean           check_again;
+     MMPort            *audio_port;
+     MMCallAudioFormat *audio_format;
+ } InCallEventContext;
+@@ -2208,6 +2209,8 @@
+     }
+ }
+ 
++static void call_state_changed (MMIfaceModemVoice *self);
++
+ static void
+ in_call_cleanup_ready (MMIfaceModemVoice *self,
+                        GAsyncResult      *res)
+@@ -2230,6 +2233,8 @@
+     }
+ 
+     g_clear_object (&ctx->cleanup_cancellable);
++    if (ctx->check_again)
++        call_state_changed (self);
+ }
+ 
+ static void
+@@ -2253,6 +2258,8 @@
+     }
+ 
+     g_clear_object (&ctx->setup_cancellable);
++    if (ctx->check_again)
++        call_state_changed (self);
+ }
+ 
+ static gboolean
+@@ -2324,6 +2331,11 @@
+     InCallEventContext *ctx;
+ 
+     ctx = get_in_call_event_context (self);
++    if (ctx->setup_cancellable || ctx->cleanup_cancellable) {
++        ctx->check_again = TRUE;
++        return;
++    }
++    ctx->check_again = FALSE;
+     if (ctx->check_id)
+         return;
+ 

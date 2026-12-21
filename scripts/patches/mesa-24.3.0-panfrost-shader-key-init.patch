@@ -1,0 +1,23 @@
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -342,7 +342,9 @@
+ 
+    simple_mtx_lock(&uncompiled->lock);
+ 
+-   struct panfrost_shader_key key = {0};
++   /* Zero the entire union, not just its first (vs_is_xfb) member. */
++   struct panfrost_shader_key key;
++   memset(&key, 0, sizeof(key));
+    panfrost_build_key(ctx, &key, uncompiled);
+ 
+    util_dynarray_foreach(&uncompiled->variants, struct panfrost_compiled_shader,
+@@ -446,7 +448,8 @@
+     * keys, but we can still compile with a default key that will work most
+     * of the time.
+     */
+-   struct panfrost_shader_key key = {0};
++   struct panfrost_shader_key key;
++   memset(&key, 0, sizeof(key));
+ 
+    /* gl_FragColor lowering needs the number of colour buffers on desktop
+     * GL, where it acts as an implicit broadcast to all colour buffers.

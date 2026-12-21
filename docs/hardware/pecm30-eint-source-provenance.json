@@ -1,0 +1,19 @@
+{
+  "repository": "Osilvfe/android_kernel_oppo_mt6853",
+  "commit": "0322de2fcec98f0938b9475e1014eb8cb9ac64a3",
+  "files": {
+    "pinctrl-mt6853.c": {
+      "sha256": "bd19ca89f19b3a398c16a5ea3479be513a8b286217107496df41f00935a5e36f",
+      "path": "drivers/pinctrl/mediatek/pinctrl-mt6853.c"
+    },
+    "pinctrl-mtk-mt6853.h": {
+      "sha256": "5c2c5fd2d8186561882175d7e3a34feffd01acde127470d94e498c493d96b44d",
+      "path": "drivers/pinctrl/mediatek/pinctrl-mtk-mt6853.h"
+    },
+    "mtk-eint.c": {
+      "sha256": "52b24ecd974627ea7d95910b6a0b5c5c490c296e4acd97e2d0f9d6a00ab9b0b7",
+      "path": "drivers/pinctrl/mediatek/mtk-eint.c"
+    }
+  },
+  "board_evidence": "device-info/runtime-dt/runtime.dts from PECM30: EINT base 0x1000b000, parent SPI 212, PMIC parent EINT118 level-high; vendor pin table maps EINT118 to virtual GPIO208, not physical GPIO118"
+}

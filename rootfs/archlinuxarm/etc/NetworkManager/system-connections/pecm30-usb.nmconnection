@@ -1,0 +1,13 @@
+[connection]
+id=PECM30 USB
+type=ethernet
+interface-name=usb0
+autoconnect=true
+
+[ipv4]
+method=manual
+address1=192.168.42.1/24
+never-default=true
+
+[ipv6]
+method=disabled

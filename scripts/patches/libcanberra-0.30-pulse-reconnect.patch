@@ -1,0 +1,81 @@
+--- a/src/pulse.c
++++ b/src/pulse.c
+@@ -441,6 +441,68 @@
+         return CA_SUCCESS;
+ }
+ 
++/* libcanberra 0.30 keeps ca_context.opened set after the PulseAudio server
++ * disappears.  The reconnect callback can then leave p->context behind in a
++ * failed state, and every later play attempt returns CA_ERROR_STATE until the
++ * application is restarted.  Re-establish the PulseAudio context before using
++ * it so PipeWire/PulseAudio restarts do not permanently poison the context. */
++static int ensure_context(ca_context *c) {
++        struct private *p;
++        pa_context_state_t state;
++        int ret = CA_SUCCESS;
++
++        ca_return_val_if_fail(c, CA_ERROR_INVALID);
++        ca_return_val_if_fail(p = PRIVATE(c), CA_ERROR_STATE);
++        ca_return_val_if_fail(p->mainloop, CA_ERROR_STATE);
++
++        pa_threaded_mainloop_lock(p->mainloop);
++
++        if (p->context) {
++                state = pa_context_get_state(p->context);
++                if (state == PA_CONTEXT_READY)
++                        goto finish;
++                if (state != PA_CONTEXT_FAILED && state != PA_CONTEXT_TERMINATED)
++                        goto wait;
++
++                pa_context_disconnect(p->context);
++                pa_context_unref(p->context);
++                p->context = NULL;
++                p->subscribed = FALSE;
++        }
++
++        p->subscribed = FALSE;
++        if ((ret = context_connect(c, FALSE)) < 0)
++                goto finish;
++
++wait:
++        for (;;) {
++                if (!p->context) {
++                        ret = CA_ERROR_STATE;
++                        goto finish;
++                }
++
++                state = pa_context_get_state(p->context);
++                if (state == PA_CONTEXT_READY) {
++                        ret = CA_SUCCESS;
++                        goto finish;
++                }
++                if (state == PA_CONTEXT_FAILED) {
++                        ret = translate_error(pa_context_errno(p->context));
++                        goto finish;
++                }
++                if (state == PA_CONTEXT_TERMINATED) {
++                        ret = CA_ERROR_DESTROYED;
++                        goto finish;
++                }
++
++                pa_threaded_mainloop_wait(p->mainloop);
++        }
++
++finish:
++        pa_threaded_mainloop_unlock(p->mainloop);
++        return ret;
++}
++
+ int driver_destroy(ca_context *c) {
+         struct private *p;
+ 
+@@ -854,6 +916,9 @@
+ 
+         ca_return_val_if_fail(p->mainloop, CA_ERROR_STATE);
+ 
++        if ((ret = ensure_context(c)) < 0)
++                goto finish_unlocked;
++
+         if (!(out = ca_new0(struct outstanding, 1))) {
+                 ret = CA_ERROR_OOM;
+                 goto finish_unlocked;

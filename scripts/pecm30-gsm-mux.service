@@ -1,0 +1,17 @@
+[Unit]
+Description=PECM30 native GSM 07.10 transport (explicit bring-up only)
+After=systemd-udevd.service
+Before=ModemManager.service
+ConditionPathExists=/sys/module/n_gsm
+ConditionPathExists=/dev/ttyCCCI0
+
+[Service]
+Type=notify
+NotifyAccess=main
+RuntimeDirectory=pecm30-gsm-mux
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /usr/local/lib/pecm30-cellular-mm/pecm30-gsm-mux.py --execute
+Restart=no
+UMask=0077
+TimeoutStopSec=10

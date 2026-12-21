@@ -1,0 +1,13 @@
+[Unit]
+Description=Load this handset's Wi-Fi calibration and Bluetooth address
+After=local-fs.target
+Before=NetworkManager.service bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pecm30-nvram
+TimeoutStartSec=20
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

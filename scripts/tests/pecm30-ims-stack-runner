@@ -1,0 +1,200 @@
+set -eu
+umask 077
+grep -qw 'rdinit=/init' /proc/cmdline
+test -b /dev/vda1
+test -f /run/candidate/plugin
+cd /run
+for forbidden in /sys/module /dev/snd /dev/mem /dev/gsmtty1 /dev/ttyCCCI0 /run/dbus /run/pecm30-gsm-mux /var/lib; do
+    test ! -e "$forbidden"
+done
+if test -f /run/regrant; then
+    test -f /run/vops-order
+    test "$(sha256sum /usr/bin/ModemManager | cut -d' ' -f1)" = c7dbf0cce1a9102b225ee35d14fc58381a926930838fb4db5c9dde18ec782595
+    echo 'MM cutoff guest checked'
+elif test -f /run/incall; then
+    test -f /run/vops-order
+    test "$(sha256sum /usr/bin/ModemManager | cut -d' ' -f1)" = 50e01709e6d43695bb0ba3da5c922fa2ea8821da5835e880a5ebb7637cfe3638
+    echo 'MM in-call candidate checked'
+else
+    test "$(sha256sum /usr/bin/ModemManager | cut -d' ' -f1)" = 271fd0f8bd4796e2f376a85725977e4d524d9ef4c44e9bca45f65ae9eac8d88a
+fi
+test "$(stat -Lc %i /proc/self/ns/net)" != "$2"
+plugins=/run/plugins
+if test -f /run/speech.py; then plugins=/usr/lib/ModemManager; fi
+mkdir -p "$plugins"
+mv candidate/plugin "$plugins/libmm-plugin-pecm30.so"
+test "$(sha256sum "$plugins/libmm-plugin-pecm30.so" | cut -d' ' -f1)" = "$1"
+printf 'root:x:0:0:root:/run:/bin/sh\n' >/etc/passwd
+printf 'root:x:0:\n' >/etc/group
+dbus-uuidgen >/etc/machine-id
+printf '%s\n' '<busconfig><type>session</type><listen>unix:path=/run/isolated</listen><policy context="default"><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>' >private.conf
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/isolated DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/isolated
+dbus-daemon --config-file=/run/private.conf --nofork --nopidfile &
+bus=$!
+trap 'cat /run/manager.log 2>/dev/null || true; kill "$bus" 2>/dev/null || true' EXIT
+for iteration in $(seq 1 60); do test ! -S /run/isolated || break; sleep 0.05; done
+test -S /run/isolated
+python3 -IB /run/virtual.py "$2" "$3" "$1" &
+peer=$!
+for iteration in $(seq 1 500); do test ! -f /run/ready || break; sleep 0.05; done
+test -f /run/ready
+if test -f /run/speech.py; then
+    python3 -IB speech.py setup
+    set -- "$1" "$2" "$3" setpriv --bounding-set=-all,+sys_admin,+net_admin,+sys_rawio,+setuid,+setgid --no-new-privs --inh-caps=-all,+sys_admin --ambient-caps=-all -- /usr/bin/setpriv --inh-caps=-all --
+fi
+LD_BIND_NOW=1 "${@:4}" /usr/bin/ModemManager --test-session --test-enable --test-no-udev --test-no-suspend-resume --test-no-qrtr --no-auto-scan --test-plugin-dir="$plugins" --log-level=DEBUG >/run/manager.log 2>&1 &
+manager=$!
+for iteration in $(seq 1 500); do
+    kill -0 "$manager" || exit 1
+    grep -Fq "loaded plugin 'PECM30'" /run/manager.log && break
+    sleep 0.05
+done
+grep -q 'successfully loaded 1 plugins' /run/manager.log
+mm=org.freedesktop.ModemManager1
+base=/org/freedesktop/ModemManager1
+modem=$base/Modem/0
+api=$mm.Modem.Pecm30.Ims
+private() {
+    busctl --address=unix:path=/run/isolated --auto-start=no --json=short --timeout=35s "$@"
+}
+private call "$mm" "$base" "$mm.Test" SetProfile ssas isolated PECM30 6 gsmtty1 gsmtty45 gsmtty2 gsmtty5 gsmtty44 gsmtty58
+for iteration in $(seq 1 160); do
+    if grep -Fq 'state changed (unknown -> disabled)' manager.log; then break; fi
+    sleep 0.05
+done
+grep -Fq 'state changed (unknown -> disabled)' manager.log
+for iteration in $(seq 1 100); do
+    kill -0 "$manager"
+    if private get-property "$mm" "$modem" "$mm.Modem" State >export.json 2>export.err; then break; fi
+    sleep 0.05
+done
+test -s export.json || { cat export.err; exit 1; }
+private call "$mm" "$modem" "$mm.Modem" Enable b true
+if test -f /run/regrant; then
+    busctl --address=unix:path=/run/isolated --auto-start=no --xml-interface introspect "$mm" "$modem" >interfaces.xml
+    for interface in Messaging Voice Pecm30.Ims; do
+        grep -Fq "<interface name=\"$mm.Modem.$interface\">" interfaces.xml
+    done
+    echo 'regrant: Messaging, Voice and IMS present together'
+fi
+if test -f /run/speech.py; then
+    for iteration in $(seq 1 100); do
+        test "$(cat /real/module/speech_replay/parameters/ims_speech_state)" != claimed-idle || break
+        sleep 0.05
+    done
+fi
+private call "$mm" "$modem" "$api" GetStatus >passive.json
+if test -f /run/speech.py; then python3 -IB speech.py claim "$manager"; fi
+if test ! -f /run/admission.py; then
+python3 -IB - <<'PASSIVE'
+import json, runpy
+from pathlib import Path
+print('before inspection:', runpy.run_path('check.py')['passive'](json.loads(Path('passive.json').read_bytes())['data'][0]))
+PASSIVE
+for method in InspectTransport Refresh InspectProvisioning InspectConfiguration; do
+    echo "Inspect: $method"
+    private call "$mm" "$modem" "$api" "$method" >"$method.json"
+done
+private call "$mm" "$modem" "$api" GetStatus >/run/final.json
+python3 -IB - <<'VERIFY'
+import json
+from pathlib import Path
+record=json.loads(Path('final.json').read_bytes())['data'][0]
+assert record['prerequisites-known']['data'] and record['feature-version']['data']==3 and record['vops-supported']['data']
+assert record['transport-observation']['data']['known']['data'] and record['provisioning']['data']['sms-over-ip']['data']
+assert record['configuration-observation']['data']['report-eimsreginfo-urc']['data']
+assert not record['registered']['data'] and record['configuration-control']['data']['mode']['data']=='passive'
+print('all four passive inspections passed')
+VERIFY
+fi
+private get-property "$mm" "$modem" "$mm.Modem" AccessTechnologies >rat.json
+if test "$3" = owner-lost; then
+    kill -KILL "$manager"
+    wait "$manager" || test "$?" = 137
+    python3 -IB speech.py lost
+    touch /run/finished
+    wait "$peer"
+    exit 0
+fi
+if test "$3" = detach; then
+    if private call "$mm" "$modem" "$api" Start s volte-sms >start.json; then exit 8; fi
+    private call "$mm" "$modem" "$api" GetStatus >faulted.json
+    test -f /run/held
+    test ! -e /run/released
+    python3 -IB - <<'REJECTION'
+import json
+from pathlib import Path
+record=json.loads(Path('faulted.json').read_bytes())['data'][0]
+control=record['configuration-control']['data']
+assert control['mode']['data']=='faulted' and control['private-interface-rejected']['data']
+assert control['private-network-detached']['data'] and control['durable-intent']['data']
+assert not control['active-services']['data'] and not record['registered']['data']
+assert not record['voice-available']['data'] and not record['sms-available']['data']
+assert all(Path('/run/pecm30-'+kind,'lease').is_file() for kind in ('ims-control','ims-notification'))
+print('synthetic NW DETACH + 5636: held, no registration, no active service, both intents preserved')
+REJECTION
+    exit 0
+fi
+if test -f /run/admission.py; then
+    python3 -IB verify-admission.py "$manager" "$3"
+elif test "$3" = readback; then
+    busctl --address=unix:path=/run/isolated --auto-start=no --json=short --timeout=100s call "$mm" "$modem" "$api" Start s volte-vonr-sms >start.json
+else
+    private call "$mm" "$modem" "$api" Start s "$3" >start.json
+fi
+private call "$mm" "$modem" "$api" GetStatus >registered.json
+python3 -IB - "$3" <<'REGISTERED'
+import json
+import sys
+from pathlib import Path
+record=json.loads(Path('registered.json').read_bytes())['data'][0]
+control=record['configuration-control']['data']
+rat=json.loads(Path('rat.json').read_bytes())['data']
+print('virtual access mask',rat)
+assert rat==(32768 if sys.argv[1] in ('volte-vonr-sms','readback','vops-lost','vops-recovered','vops-probe') else 16384)
+if sys.argv[1]=='vops-lost':
+    assert record['vops-indication-revision']['data'] and not record['vops-last-indication']['data']
+    assert not record['vops-supported']['data'] and control['durable-intent']['data']
+    if Path('/run/vops-order').is_file():
+        assert record['vops-query-indication-revision']['data']==1 and record['vops-indication-revision']['data']==2
+if sys.argv[1]=='readback':
+    assert control['registration-rechecks']['data']==2
+    assert not control['registration-recheck-deferred']['data'] and not control['registration-recheck-scheduled']['data']
+    print('readback: late prefix without URC verified')
+if sys.argv[1]=='volte-vonr-sms':
+    assert record['registration-reports']['data']['EIREG']['data']['reported-access-hint']['data']=='nr'
+held = sys.argv[1]=='vops-lost' and Path('/run/vops-gate').is_file()
+assert record['registered']['data'] and record['sms-available']['data']
+assert record['voice-available']['data'] is not held
+assert control['mode']['data']=='registered' and control['private-global-confirmed']['data']
+assert control['active-services']['data']==(4 if held else 5) and control['private-interface-confirmed']['data']==100
+assert record['capabilities']['data']==5
+if held:
+    print('VoPS loss: only SMS available')
+print('simulated registration: explicit global prefix and capabilities 5')
+REGISTERED
+private call "$mm" "$modem" "$api" Stop >stop.json
+test -f /run/released
+private call "$mm" "$modem" "$api" GetStatus >stopped.json
+python3 -IB - <<'STOPPED'
+import json
+from pathlib import Path
+record=json.loads(Path('stopped.json').read_bytes())['data'][0]
+control=record['configuration-control']['data']
+assert control['mode']['data']=='stopped' and not record['registered']['data']
+assert not control['active-services']['data'] and not control['command-pending']['data']
+assert not control['durable-intent']['data'] and not record['speech-audio']['data']['attempted']['data']
+assert not any(Path('/run/pecm30-'+kind,lease).exists() for kind in ('ims-control','ims-notification','apn') for lease in ('lease','lease.next'))
+print('confirmed release, no remaining IMS or APN lease')
+STOPPED
+if test -f /run/speech.py; then
+    python3 -IB speech.py stopped "$manager"
+    private call "$mm" "$modem" "$api" PrepareShutdown >shutdown.json
+    python3 -IB speech.py retired "$manager"
+fi
+kill -TERM "$manager"
+wait "$manager"
+touch /run/finished
+wait "$peer"
+if grep -Eq 'CRITICAL|has no property|assertion .*failed' manager.log; then exit 3; fi
+echo 'private six-port MM normal exit'

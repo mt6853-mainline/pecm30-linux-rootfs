@@ -1,0 +1,113 @@
+#!/bin/sh
+set -eu
+
+module_path=${1:?usage: pecm30-dpmaif-runtime-test MODULE}
+parameters=/sys/module/pecm30_dpmaif/parameters
+modem_parameters=/sys/module/pecm30_md_loader/parameters
+namespace=
+
+test "$(id -u)" = 0
+test -r "$module_path"
+python3 - <<'PY'
+from pathlib import Path
+
+serials = [token.split('=', 1)[1] for token in Path('/proc/cmdline').read_text().split()
+           if token.startswith(('androidboot.serialno=', 'oplusboot.serialno='))]
+if not serials or any(serial != 'PECM30TEST000001' for serial in serials):
+    raise SystemExit('Target serial mismatch.')
+PY
+test "$(cat "$modem_parameters/ccism_hs2_seen")" = Y
+test "$(cat "$modem_parameters/md_exceptions")" = 0
+if [ -d /sys/module/pecm30_dpmaif ]; then
+	printf '%s\n' 'Refusing to replace a loaded DPMAIF owner.' >&2
+	exit 1
+fi
+cleanup()
+{
+	result=$?
+	trap - EXIT
+	if [ -n "$namespace" ]; then
+		ip -n "$namespace" link set ccmni0 down || :
+		ip -n "$namespace" address flush dev ccmni0 || :
+		ip -n "$namespace" link set ccmni0 netns 1 || :
+		ip netns delete "$namespace" || result=1
+	fi
+	if [ -d /sys/module/pecm30_dpmaif ]; then
+		if ! printf '0\n' > "$parameters/run"; then
+			printf '%s\n' 'DMA idle not confirmed; retaining module and buffers. Do not force unload.' >&2
+			cat "$parameters/status" >&2
+			exit 1
+		fi
+		rmmod pecm30_dpmaif || result=1
+	fi
+	exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+insmod "$module_path" probe_target=198.51.100.1
+udevadm settle
+printf '%s\n' 'Software allocation, no DMA:'
+cat "$parameters/status"
+test "$(cat "$parameters/run")" = N
+test "$(cat "$parameters/probe")" = N
+udevadm info -q property -p /sys/class/net/ccmni0 | grep -qx 'NM_UNMANAGED=1'
+printf '1\n' > "$parameters/run"
+test "$(cat "$parameters/run")" = Y
+if rmmod pecm30_dpmaif; then
+	printf '%s\n' 'FAIL: active DMA did not pin its owner.' >&2
+	exit 1
+fi
+namespace=pecm30-dpmaif-test-$$
+ip netns add "$namespace"
+ip link set ccmni0 netns "$namespace"
+ip netns exec "$namespace" sysctl -qw net.ipv6.conf.ccmni0.disable_ipv6=1
+ip -n "$namespace" address add 192.0.2.1/32 dev ccmni0
+ip -n "$namespace" link set ccmni0 up
+ip -n "$namespace" route add 198.51.100.1/32 dev ccmni0
+if ip netns exec "$namespace" ping -n -c 1 -s 16 -W 1 -I ccmni0 198.51.100.1; then
+	printf '%s\n' 'FAIL: closed data gate unexpectedly allowed a reply.' >&2
+	exit 1
+fi
+test "$(cat "$parameters/tx_dropped")" -gt 0
+test "$(cat "$parameters/tx_packets")" = 0
+test "$(cat "$parameters/probe_source")" = 0.0.0.0
+if printf '1\n' > "$parameters/probe"; then
+	printf '%s\n' 'FAIL: probe armed without a negotiated source.' >&2
+	exit 1
+fi
+test "$(cat "$parameters/probe")" = N
+printf '192.0.2.1\n' > "$parameters/probe_source"
+test "$(cat "$parameters/probe_source")" = 192.0.2.1
+test "$(cat "$parameters/probe")" = N
+if printf '192.0.2.2\n' > "$parameters/probe_source"; then
+	printf '%s\n' 'FAIL: bound source was mutable.' >&2
+	exit 1
+fi
+printf '1\n' > "$parameters/probe"
+test "$(cat "$parameters/probe")" = Y
+sleep 12
+test "$(cat "$parameters/run")" = N
+test "$(cat "$parameters/probe")" = N
+if printf '192.0.2.1\n' > "$parameters/probe_source"; then
+	printf '%s\n' 'FAIL: source binding reset the used probe window.' >&2
+	exit 1
+fi
+ip -n "$namespace" link set ccmni0 down
+ip -n "$namespace" address flush dev ccmni0
+ip -n "$namespace" link set ccmni0 netns 1
+ip netns delete "$namespace"
+namespace=
+cat "$parameters/status"
+test "$(cat "$parameters/faulted")" = N
+test "$(cat "$parameters/tx_bytes")" = 0
+test "$(cat "$parameters/rx_bytes")" = 0
+test "$(cat "$modem_parameters/md_exceptions")" = 0
+printf '0\n' > "$parameters/run"
+cat "$parameters/status"
+test "$(cat "$parameters/run")" = N
+test "$(cat "$parameters/faulted")" = N
+rmmod pecm30_dpmaif
+test ! -e /sys/class/net/ccmni0
+printf '%s\n' 'PASS: DMA start/stop, owner pin, isolated closed TX gate, one-time late source binding and 10-second auto-stop verified; DMA IP bytes=0, modem exceptions=0.'

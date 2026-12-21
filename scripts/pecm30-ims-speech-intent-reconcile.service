@@ -1,0 +1,20 @@
+[Unit]
+Description=PECM30 retire a dead-boot speech owner intent before ModemManager starts
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=ModemManager.service
+ConditionKernelCommandLine=pecm30.radio=1
+ConditionPathExists=/var/lib/pecm30-speech-owner/intent
+RequiresMountsFor=/var/lib/pecm30-speech-owner
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/usr/sbin LC_ALL=C /var/lib/pecm30-ims-boot-tools/pecm30-speech-intent-reconcile.py --boot current
+TimeoutStartSec=60
+Restart=no
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=sysinit.target

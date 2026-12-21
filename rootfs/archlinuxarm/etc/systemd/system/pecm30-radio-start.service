@@ -1,0 +1,19 @@
+[Unit]
+Description=PECM30 verified once-per-boot radio startup
+After=local-fs.target systemd-udevd.service NetworkManager.service
+Before=pecm30-gsm-mux.service ModemManager.service
+ConditionKernelCommandLine=pecm30.radio=1
+RequiresMountsFor=/var/lib/pecm30-radio-startup
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /var/lib/pecm30-radio-startup/pecm30-radio-boot.py --execute
+TimeoutStartSec=900
+TimeoutStopSec=30
+KillMode=control-group
+Restart=no
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

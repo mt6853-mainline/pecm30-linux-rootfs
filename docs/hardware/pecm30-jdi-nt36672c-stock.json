@@ -1,0 +1,848 @@
+{
+  "source_image_sha256": "276400d33dcd9036dcd35ba4f99ca2a0d60378eb13f0a0e9f0813c5b6a787ae4",
+  "init_function_offset": "0x9009e0",
+  "compatible": "jdi,nt36672c,dphy,vdo",
+  "mode": {
+    "clock_khz": 326420,
+    "hdisplay": 1080,
+    "hsync_start": 1436,
+    "hsync_end": 1458,
+    "htotal": 1480,
+    "hskew": 0,
+    "vdisplay": 2400,
+    "vsync_start": 3691,
+    "vsync_end": 3701,
+    "vtotal": 3711
+  },
+  "events": [
+    {
+      "type": "generic",
+      "data": "ff23",
+      "source_offset": "0x1d48b72"
+    },
+    {
+      "delay_ms": 1
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48b74"
+    },
+    {
+      "type": "dcs",
+      "data": "0080",
+      "source_offset": "0x1d48b76"
+    },
+    {
+      "type": "dcs",
+      "data": "0601",
+      "source_offset": "0x1d48b78"
+    },
+    {
+      "type": "dcs",
+      "data": "0700",
+      "source_offset": "0x1d48b7a"
+    },
+    {
+      "type": "dcs",
+      "data": "0802",
+      "source_offset": "0x1d48b7c"
+    },
+    {
+      "type": "dcs",
+      "data": "0900",
+      "source_offset": "0x1d48b7e"
+    },
+    {
+      "type": "dcs",
+      "data": "1082",
+      "source_offset": "0x1d48b80"
+    },
+    {
+      "type": "dcs",
+      "data": "1101",
+      "source_offset": "0x1d48b82"
+    },
+    {
+      "type": "dcs",
+      "data": "1295",
+      "source_offset": "0x1d48b84"
+    },
+    {
+      "type": "dcs",
+      "data": "1568",
+      "source_offset": "0x1d48b86"
+    },
+    {
+      "type": "dcs",
+      "data": "160b",
+      "source_offset": "0x1d48b88"
+    },
+    {
+      "type": "dcs",
+      "data": "30ff",
+      "source_offset": "0x1d48b8a"
+    },
+    {
+      "type": "dcs",
+      "data": "31fd",
+      "source_offset": "0x1d48b8c"
+    },
+    {
+      "type": "dcs",
+      "data": "32fa",
+      "source_offset": "0x1d48b8e"
+    },
+    {
+      "type": "dcs",
+      "data": "33f7",
+      "source_offset": "0x1d48b90"
+    },
+    {
+      "type": "dcs",
+      "data": "34f4",
+      "source_offset": "0x1d48b92"
+    },
+    {
+      "type": "dcs",
+      "data": "35f0",
+      "source_offset": "0x1d48b94"
+    },
+    {
+      "type": "dcs",
+      "data": "36ed",
+      "source_offset": "0x1d48b96"
+    },
+    {
+      "type": "dcs",
+      "data": "37ec",
+      "source_offset": "0x1d48b98"
+    },
+    {
+      "type": "dcs",
+      "data": "38eb",
+      "source_offset": "0x1d48b9a"
+    },
+    {
+      "type": "dcs",
+      "data": "39ea",
+      "source_offset": "0x1d48b9c"
+    },
+    {
+      "type": "dcs",
+      "data": "3ae9",
+      "source_offset": "0x1d48b9e"
+    },
+    {
+      "type": "dcs",
+      "data": "3be8",
+      "source_offset": "0x1d48ba0"
+    },
+    {
+      "type": "dcs",
+      "data": "3de7",
+      "source_offset": "0x1d48ba2"
+    },
+    {
+      "type": "dcs",
+      "data": "3fe6",
+      "source_offset": "0x1d48ba4"
+    },
+    {
+      "type": "dcs",
+      "data": "40e5",
+      "source_offset": "0x1d48ba6"
+    },
+    {
+      "type": "dcs",
+      "data": "41e4",
+      "source_offset": "0x1d48ba8"
+    },
+    {
+      "type": "dcs",
+      "data": "45ff",
+      "source_offset": "0x1d48baa"
+    },
+    {
+      "type": "dcs",
+      "data": "46fa",
+      "source_offset": "0x1d48bac"
+    },
+    {
+      "type": "dcs",
+      "data": "47f2",
+      "source_offset": "0x1d48bae"
+    },
+    {
+      "type": "dcs",
+      "data": "48e8",
+      "source_offset": "0x1d48bb0"
+    },
+    {
+      "type": "dcs",
+      "data": "49e4",
+      "source_offset": "0x1d48bb2"
+    },
+    {
+      "type": "dcs",
+      "data": "4adc",
+      "source_offset": "0x1d48bb4"
+    },
+    {
+      "type": "dcs",
+      "data": "4bd7",
+      "source_offset": "0x1d48bb6"
+    },
+    {
+      "type": "dcs",
+      "data": "4cd5",
+      "source_offset": "0x1d48bb8"
+    },
+    {
+      "type": "dcs",
+      "data": "4dd3",
+      "source_offset": "0x1d48bba"
+    },
+    {
+      "type": "dcs",
+      "data": "4ed2",
+      "source_offset": "0x1d48bbc"
+    },
+    {
+      "type": "dcs",
+      "data": "4fd0",
+      "source_offset": "0x1d48bbe"
+    },
+    {
+      "type": "dcs",
+      "data": "50ce",
+      "source_offset": "0x1d48bc0"
+    },
+    {
+      "type": "dcs",
+      "data": "51cd",
+      "source_offset": "0x1d48bc2"
+    },
+    {
+      "type": "dcs",
+      "data": "52cb",
+      "source_offset": "0x1d48bc4"
+    },
+    {
+      "type": "dcs",
+      "data": "53c6",
+      "source_offset": "0x1d48bc6"
+    },
+    {
+      "type": "dcs",
+      "data": "54c3",
+      "source_offset": "0x1d48bc8"
+    },
+    {
+      "type": "dcs",
+      "data": "a011",
+      "source_offset": "0x1d48bca"
+    },
+    {
+      "type": "generic",
+      "data": "fff0",
+      "source_offset": "0x1d48bcc"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48bce"
+    },
+    {
+      "type": "generic",
+      "data": "d252",
+      "source_offset": "0x1d48bd0"
+    },
+    {
+      "type": "generic",
+      "data": "ff10",
+      "source_offset": "0x1d48bd2"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48bd4"
+    },
+    {
+      "type": "generic",
+      "data": "b000",
+      "source_offset": "0x1d48bd6"
+    },
+    {
+      "type": "generic",
+      "data": "c003",
+      "source_offset": "0x1d48bd8"
+    },
+    {
+      "type": "generic",
+      "data": "c18928000800aa020e002b00070db70cb7",
+      "source_offset": "0x1d48bda"
+    },
+    {
+      "type": "generic",
+      "data": "c21ba0",
+      "source_offset": "0x1d48beb"
+    },
+    {
+      "type": "generic",
+      "data": "ff20",
+      "source_offset": "0x1d48bee"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48bf0"
+    },
+    {
+      "type": "dcs",
+      "data": "1866",
+      "source_offset": "0x1d48bf2"
+    },
+    {
+      "type": "dcs",
+      "data": "1b01",
+      "source_offset": "0x1d48bf4"
+    },
+    {
+      "type": "dcs",
+      "data": "2f83",
+      "source_offset": "0x1d48bf6"
+    },
+    {
+      "type": "generic",
+      "data": "f265",
+      "source_offset": "0x1d48bf8"
+    },
+    {
+      "type": "generic",
+      "data": "f364",
+      "source_offset": "0x1d48bfa"
+    },
+    {
+      "type": "generic",
+      "data": "f465",
+      "source_offset": "0x1d48bfc"
+    },
+    {
+      "type": "generic",
+      "data": "f564",
+      "source_offset": "0x1d48bfe"
+    },
+    {
+      "type": "generic",
+      "data": "f665",
+      "source_offset": "0x1d48c00"
+    },
+    {
+      "type": "generic",
+      "data": "f764",
+      "source_offset": "0x1d48c02"
+    },
+    {
+      "type": "generic",
+      "data": "f865",
+      "source_offset": "0x1d48c04"
+    },
+    {
+      "type": "generic",
+      "data": "f964",
+      "source_offset": "0x1d48c06"
+    },
+    {
+      "type": "generic",
+      "data": "ff24",
+      "source_offset": "0x1d48c08"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c0a"
+    },
+    {
+      "type": "generic",
+      "data": "c6c0",
+      "source_offset": "0x1d48c0c"
+    },
+    {
+      "type": "generic",
+      "data": "ff25",
+      "source_offset": "0x1d48c0e"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c10"
+    },
+    {
+      "type": "dcs",
+      "data": "1820",
+      "source_offset": "0x1d48c12"
+    },
+    {
+      "type": "dcs",
+      "data": "797f",
+      "source_offset": "0x1d48c14"
+    },
+    {
+      "type": "generic",
+      "data": "ff26",
+      "source_offset": "0x1d48c16"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c18"
+    },
+    {
+      "type": "dcs",
+      "data": "1504",
+      "source_offset": "0x1d48c1a"
+    },
+    {
+      "type": "dcs",
+      "data": "8804",
+      "source_offset": "0x1d48c1c"
+    },
+    {
+      "type": "generic",
+      "data": "ff27",
+      "source_offset": "0x1d48c1e"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c20"
+    },
+    {
+      "type": "dcs",
+      "data": "21e7",
+      "source_offset": "0x1d48c22"
+    },
+    {
+      "type": "generic",
+      "data": "e4da",
+      "source_offset": "0x1d48c24"
+    },
+    {
+      "type": "generic",
+      "data": "e66d",
+      "source_offset": "0x1d48c26"
+    },
+    {
+      "type": "generic",
+      "data": "ff2a",
+      "source_offset": "0x1d48c28"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c2a"
+    },
+    {
+      "type": "dcs",
+      "data": "150e",
+      "source_offset": "0x1d48c2c"
+    },
+    {
+      "type": "dcs",
+      "data": "169b",
+      "source_offset": "0x1d48c2e"
+    },
+    {
+      "type": "dcs",
+      "data": "190e",
+      "source_offset": "0x1d48c30"
+    },
+    {
+      "type": "dcs",
+      "data": "1a18",
+      "source_offset": "0x1d48c32"
+    },
+    {
+      "type": "dcs",
+      "data": "1e54",
+      "source_offset": "0x1d48c34"
+    },
+    {
+      "type": "dcs",
+      "data": "1f54",
+      "source_offset": "0x1d48c36"
+    },
+    {
+      "type": "dcs",
+      "data": "2054",
+      "source_offset": "0x1d48c38"
+    },
+    {
+      "type": "dcs",
+      "data": "28fd",
+      "source_offset": "0x1d48c3a"
+    },
+    {
+      "type": "dcs",
+      "data": "2a50",
+      "source_offset": "0x1d48c3c"
+    },
+    {
+      "type": "dcs",
+      "data": "2b03",
+      "source_offset": "0x1d48c3e"
+    },
+    {
+      "type": "dcs",
+      "data": "3142",
+      "source_offset": "0x1d48c40"
+    },
+    {
+      "type": "dcs",
+      "data": "3325",
+      "source_offset": "0x1d48c42"
+    },
+    {
+      "type": "dcs",
+      "data": "352c",
+      "source_offset": "0x1d48c44"
+    },
+    {
+      "type": "dcs",
+      "data": "3675",
+      "source_offset": "0x1d48c46"
+    },
+    {
+      "type": "dcs",
+      "data": "37fa",
+      "source_offset": "0x1d48c48"
+    },
+    {
+      "type": "dcs",
+      "data": "382f",
+      "source_offset": "0x1d48c4a"
+    },
+    {
+      "type": "dcs",
+      "data": "3972",
+      "source_offset": "0x1d48c4c"
+    },
+    {
+      "type": "dcs",
+      "data": "4e0e",
+      "source_offset": "0x1d48c4e"
+    },
+    {
+      "type": "dcs",
+      "data": "4f9b",
+      "source_offset": "0x1d48c50"
+    },
+    {
+      "type": "dcs",
+      "data": "520e",
+      "source_offset": "0x1d48c52"
+    },
+    {
+      "type": "dcs",
+      "data": "5318",
+      "source_offset": "0x1d48c54"
+    },
+    {
+      "type": "dcs",
+      "data": "577e",
+      "source_offset": "0x1d48c56"
+    },
+    {
+      "type": "dcs",
+      "data": "587e",
+      "source_offset": "0x1d48c58"
+    },
+    {
+      "type": "dcs",
+      "data": "597e",
+      "source_offset": "0x1d48c5a"
+    },
+    {
+      "type": "dcs",
+      "data": "61c8",
+      "source_offset": "0x1d48c5c"
+    },
+    {
+      "type": "dcs",
+      "data": "63ee",
+      "source_offset": "0x1d48c5e"
+    },
+    {
+      "type": "dcs",
+      "data": "6403",
+      "source_offset": "0x1d48c60"
+    },
+    {
+      "type": "dcs",
+      "data": "6887",
+      "source_offset": "0x1d48c62"
+    },
+    {
+      "type": "dcs",
+      "data": "6a0a",
+      "source_offset": "0x1d48c64"
+    },
+    {
+      "type": "dcs",
+      "data": "6bca",
+      "source_offset": "0x1d48c66"
+    },
+    {
+      "type": "dcs",
+      "data": "6c1d",
+      "source_offset": "0x1d48c68"
+    },
+    {
+      "type": "dcs",
+      "data": "6de5",
+      "source_offset": "0x1d48c6a"
+    },
+    {
+      "type": "dcs",
+      "data": "6ec7",
+      "source_offset": "0x1d48c6c"
+    },
+    {
+      "type": "dcs",
+      "data": "6f1e",
+      "source_offset": "0x1d48c6e"
+    },
+    {
+      "type": "dcs",
+      "data": "70e4",
+      "source_offset": "0x1d48c70"
+    },
+    {
+      "type": "dcs",
+      "data": "7b40",
+      "source_offset": "0x1d48c72"
+    },
+    {
+      "type": "dcs",
+      "data": "830e",
+      "source_offset": "0x1d48c74"
+    },
+    {
+      "type": "dcs",
+      "data": "849b",
+      "source_offset": "0x1d48c76"
+    },
+    {
+      "type": "dcs",
+      "data": "870e",
+      "source_offset": "0x1d48c78"
+    },
+    {
+      "type": "dcs",
+      "data": "8818",
+      "source_offset": "0x1d48c7a"
+    },
+    {
+      "type": "dcs",
+      "data": "8c3f",
+      "source_offset": "0x1d48c7c"
+    },
+    {
+      "type": "dcs",
+      "data": "8d3f",
+      "source_offset": "0x1d48c7e"
+    },
+    {
+      "type": "dcs",
+      "data": "8e3f",
+      "source_offset": "0x1d48c80"
+    },
+    {
+      "type": "dcs",
+      "data": "96fd",
+      "source_offset": "0x1d48c82"
+    },
+    {
+      "type": "dcs",
+      "data": "9898",
+      "source_offset": "0x1d48c84"
+    },
+    {
+      "type": "dcs",
+      "data": "9d20",
+      "source_offset": "0x1d48c86"
+    },
+    {
+      "type": "dcs",
+      "data": "9f64",
+      "source_offset": "0x1d48c88"
+    },
+    {
+      "type": "dcs",
+      "data": "a23b",
+      "source_offset": "0x1d48c8a"
+    },
+    {
+      "type": "dcs",
+      "data": "a4f9",
+      "source_offset": "0x1d48c8c"
+    },
+    {
+      "type": "dcs",
+      "data": "a53e",
+      "source_offset": "0x1d48c8e"
+    },
+    {
+      "type": "dcs",
+      "data": "a6d6",
+      "source_offset": "0x1d48c90"
+    },
+    {
+      "type": "generic",
+      "data": "ff2c",
+      "source_offset": "0x1d48c92"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c94"
+    },
+    {
+      "type": "dcs",
+      "data": "4f2e",
+      "source_offset": "0x1d48c96"
+    },
+    {
+      "type": "dcs",
+      "data": "9f01",
+      "source_offset": "0x1d48c98"
+    },
+    {
+      "type": "generic",
+      "data": "ffe0",
+      "source_offset": "0x1d48c9a"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48c9c"
+    },
+    {
+      "type": "dcs",
+      "data": "3582",
+      "source_offset": "0x1d48c9e"
+    },
+    {
+      "type": "generic",
+      "data": "fff0",
+      "source_offset": "0x1d48ca0"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48ca2"
+    },
+    {
+      "type": "dcs",
+      "data": "5a00",
+      "source_offset": "0x1d48ca4"
+    },
+    {
+      "type": "generic",
+      "data": "ffd0",
+      "source_offset": "0x1d48ca6"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48ca8"
+    },
+    {
+      "type": "dcs",
+      "data": "5322",
+      "source_offset": "0x1d48caa"
+    },
+    {
+      "type": "dcs",
+      "data": "5402",
+      "source_offset": "0x1d48cac"
+    },
+    {
+      "type": "generic",
+      "data": "ffc0",
+      "source_offset": "0x1d48cae"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48cb0"
+    },
+    {
+      "type": "dcs",
+      "data": "9c11",
+      "source_offset": "0x1d48cb2"
+    },
+    {
+      "type": "dcs",
+      "data": "9d11",
+      "source_offset": "0x1d48cb4"
+    },
+    {
+      "type": "generic",
+      "data": "ff10",
+      "source_offset": "0x1d48cb6"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48cb8"
+    },
+    {
+      "type": "generic",
+      "data": "c003",
+      "source_offset": "0x1d48cba"
+    },
+    {
+      "type": "dcs",
+      "data": "3500",
+      "source_offset": "0x1d48cbc"
+    },
+    {
+      "type": "dcs",
+      "data": "5324",
+      "source_offset": "0x1d48cbe"
+    },
+    {
+      "type": "dcs",
+      "data": "5501",
+      "source_offset": "0x1d48cc0"
+    },
+    {
+      "type": "generic",
+      "data": "ff10",
+      "source_offset": "0x1d48cc2"
+    },
+    {
+      "type": "generic",
+      "data": "fb01",
+      "source_offset": "0x1d48cc4"
+    },
+    {
+      "type": "dcs",
+      "data": "11",
+      "source_offset": "0x1d48cc6"
+    },
+    {
+      "delay_ms": 10
+    },
+    {
+      "type": "dcs",
+      "data": "29",
+      "source_offset": "0x1d48cc7"
+    },
+    {
+      "delay_ms": 70
+    }
+  ]
+}

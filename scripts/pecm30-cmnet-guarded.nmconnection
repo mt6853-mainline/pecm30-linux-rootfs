@@ -1,0 +1,26 @@
+[connection]
+id=PECM30 cmnet (MM-NM guarded, 30MB)
+uuid=09bfb223-02d2-4238-93a9-37d94b7cb1b2
+type=gsm
+interface-name=gsmtty1
+autoconnect=false
+metered=1
+permissions=user:root:;
+
+[gsm]
+apn=cmnet
+auto-config=false
+home-only=true
+network-id=46000
+
+[ipv4]
+method=auto
+may-fail=false
+never-default=true
+ignore-auto-routes=true
+ignore-auto-dns=true
+
+[ipv6]
+method=disabled
+
+[proxy]

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stop the TOPRGU watchdog inherited from LK.  Do not re-arm it: on this board
+# starting a previously stopped mtk_wdt can reset immediately.
+set -eu
+
+marker=/run/pecm30-watchdog-disarmed
+if [ -e "$marker" ]; then
+	echo "pecm30-watchdog already handled this boot"
+	exit 0
+fi
+exec 3>/dev/watchdog
+printf V >&3
+exec 3>&-
+touch "$marker"
+echo "pecm30-watchdog disarmed"

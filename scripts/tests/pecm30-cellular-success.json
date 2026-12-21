@@ -1,0 +1,62 @@
+{
+  "synthetic": true,
+  "origin": "Reference-derived synthetic protocol vectors only; NOT a captured successful PDP/IP session.",
+  "target": "198.51.100.1",
+  "netif": 0,
+  "preflight": {
+    "cmdline": "androidboot.serialno=PECM30TEST000001",
+    "hs2": true,
+    "home_registered": true,
+    "attached": true,
+    "exclusive_at": true,
+    "unmanaged": true,
+    "fresh_driver": true,
+    "source_binding_supported": true,
+    "icmp_only_guard": true,
+    "exceptions": 0,
+    "tx_bytes": 0,
+    "rx_bytes": 0,
+    "driver_run": false,
+    "probe_armed": false,
+    "faulted": false,
+    "netif": 0,
+    "probe_target": "198.51.100.1",
+    "probe_source": "0.0.0.0"
+  },
+  "at": [
+    {"command": "AT+EDALLOW=1", "response": "\r\nOK\r\n"},
+    {"command": "AT+EDALLOW=2,1", "response": "\r\nOK\r\n"},
+    {"command": "AT+ECNCFG=1,0,,0", "response": "\r\nOK\r\n"},
+    {"command": "AT+EAPNLOCK=1", "response": "\r\nOK\r\n"},
+    {"command": "AT+EAPNSET", "response": "\r\nOK\r\n"},
+    {"command": "AT+EAPNSET=\"cmnet\",1,\"\",\"\"", "response": "\r\nOK\r\n"},
+    {
+      "command": "AT+EAPNSET=\"cmnet\",2,\"type=default;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147352575;inactive_timer=0\"",
+      "response": "\r\nOK\r\n"
+    },
+    {"command": "AT+EAPNLOCK=0", "response": "\r\nOK\r\n"},
+    {"command": "AT+EAPNACT=1,\"cmnet\",\"default\",0", "response": "\r\n+CGEV: ME PDN ACT 5\r\nOK\r\n"},
+    {
+      "command": "AT+EPDN=5,\"ifst\",20",
+      "response": "\r\n+EPDN: 5,\"new\",1,100,0,3,\"192.0.2.5\",\"32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.5/64\"\r\nOK\r\n"
+    },
+    {
+      "command": "AT+EPDN=5,\"addr\"",
+      "response": "\r\n+EPDN: 5,\"addr\",1,\"192.0.2.5\"\r\n+EPDN: 5,\"addr\",5,\"32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.5/64\"\r\nOK\r\n"
+    },
+    {"command": "AT+EPDN=5,\"mtu\"", "response": "\r\n+EPDN: 5,\"mtu\",1,1500\r\n+EPDN: 5,\"mtu\",2,1500\r\nOK\r\n"},
+    {"command": "AT+EAPNACT=0,5,1", "response": "\r\n+CGEV: ME PDN DEACT 5\r\nOK\r\n"}
+  ],
+  "probe": {
+    "tx_packets": 3,
+    "tx_bytes": 132,
+    "tx_reclaimed": 3,
+    "net_rx_packets": 3,
+    "net_rx_bytes": 132,
+    "rx_bytes": 132,
+    "ping_replies": 3,
+    "interrupts": 1,
+    "exceptions": 0,
+    "faulted": false
+  }
+}

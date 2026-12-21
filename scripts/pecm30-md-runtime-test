@@ -1,0 +1,268 @@
+#!/bin/sh
+set -eu
+
+module_path=${1:?usage: pecm30-md-runtime-test MODULE [EVIDENCE_DIRECTORY] [--cold-scp] [VERIFIED_SCP_PROBE [SCP_ASSETS [--ap-owned-imu [--scp-logger [--scp-sensor-events]]]]]}
+evidence_dir=${2:-/home/alarm/md-runtime-$(date +%Y%m%dT%H%M%S)}
+cold_scp=${3:-}
+parameters=/sys/module/pecm30_md_loader/parameters
+verified_probe=${4:-}
+probe_module=${verified_probe:-/home/alarm/pecm30-scp-probe-r.ko}
+scp_assets=${5:-/home/alarm}
+imu_policy=${6:-}
+logger_mode=${7:-}
+sensor_mode=${8:-}
+probe_parameters=/sys/module/pecm30_scp_probe/parameters
+scp_parameters=/sys/module/scp_pwr2/parameters
+shm_owned=0
+scp_tcm=/lib/firmware/scp-tcm-good.bin
+if [ "$#" -ge 5 ]; then
+	scp_tcm=$scp_assets/scp-tcm-good.bin
+fi
+test "$#" -le 8
+case "$sensor_mode" in
+--scp-sensor-events)
+	test "$logger_mode" = --scp-logger
+	test -r "$scp_assets/pecm30-scp-sensor-event.ko"
+	;;
+'') ;;
+*) printf '%s\n' 'Unknown SCP sensor-event argument.' >&2; exit 1 ;;
+esac
+case "$logger_mode" in
+--scp-logger)
+	test "$imu_policy" = --ap-owned-imu
+	test -r "$scp_assets/pecm30-scp-logger.ko"
+	for parameter in shared_region shared_region_ready defer_release prepared released release_core; do
+		modinfo -p "$scp_assets/scp-pwr2.ko" | grep -q "^$parameter:"
+	done
+	;;
+'') ;;
+*) printf '%s\n' 'Unknown SCP logger argument.' >&2; exit 1 ;;
+esac
+case "$imu_policy" in
+--ap-owned-imu)
+	test "$cold_scp" = --cold-scp
+	test -n "$verified_probe"
+	for parameter in ap_owns_imu sensor_policy_ready; do
+		modinfo -p "$scp_assets/scp-pwr2.ko" | grep -q "^$parameter:"
+	done
+	;;
+'') ;;
+*) printf '%s\n' 'Unknown IMU ownership argument.' >&2; exit 1 ;;
+esac
+
+if [ "$(id -u)" != 0 ]; then
+	printf '%s\n' 'Run with sudo.' >&2
+	exit 1
+fi
+python3 - <<'PY'
+from pathlib import Path
+
+serials = [token.split('=', 1)[1] for token in Path('/proc/cmdline').read_text().split()
+           if token.startswith(('androidboot.serialno=', 'oplusboot.serialno='))]
+if not serials or any(serial != 'PECM30TEST000001' for serial in serials):
+    raise SystemExit('Target serial mismatch.')
+PY
+if systemctl -q is-active ModemManager.service; then
+	printf '%s\n' 'Stop ModemManager before resetting its modem transport.' >&2
+	exit 1
+fi
+for receiver in pecm30_scp_logger pecm30_scp_sensor_event; do
+	if [ -d "/sys/module/$receiver" ]; then
+		printf '%s\n' 'Stop and unload the SCP IRQ receivers before resetting their producer.' >&2
+		exit 1
+	fi
+done
+if [ -d /sys/module/pecm30_dpmaif ]; then
+	printf '%s\n' 'Stop and unload DPMAIF before resetting the modem or SCP.' >&2
+	exit 1
+fi
+for mount_path in /mnt/nvdata /mnt/protect1 /mnt/protect2 /mnt/nvcfg; do
+	mountpoint -q "$mount_path"
+done
+test -r "$module_path"
+test -r "$probe_module"
+if [ -n "$verified_probe" ]; then
+	for parameter in shm_init_ok md_state_ok async_shm shm_init_pending shm_init_error shm_tx_consumed shm_init_elapsed_ms; do
+		modinfo -p "$probe_module" | grep -q "^$parameter:"
+	done
+	test -r "$scp_assets/pecm30-scp-wait.py"
+fi
+case "$cold_scp" in
+--cold-scp)
+	test -r "$scp_assets/scp-pwr2.ko"
+	test -r "$scp_tcm"
+	test -r "$scp_assets/scp-dram-full.bin"
+	;;
+'') ;;
+*) printf '%s\n' 'Unknown argument.' >&2; exit 1 ;;
+esac
+mkdir -p "$evidence_dir"
+read -r start_uptime _idle_uptime < /proc/uptime
+printf 'start_uptime=%s\n' "$start_uptime"
+finish_runtime()
+{
+	result=$?
+	trap - EXIT
+	if [ "$shm_owned" = 1 ] && [ -d "$probe_parameters" ]; then
+		for parameter in async_shm shm_init_pending shm_init_ok shm_init_error shm_tx_consumed shm_init_elapsed_ms; do
+			printf '%s=%s\n' "$parameter" "$(cat "$probe_parameters/$parameter")"
+		done > "$evidence_dir/shm-before-cancel.txt"
+		if rmmod pecm30_scp_probe; then
+			printf '%s\n' 'receiver drained and unmapped' > "$evidence_dir/shm-cancelled.txt"
+		else
+			result=1
+		fi
+	fi
+	dmesg > "$evidence_dir/dmesg.log" || result=1
+	exit "$result"
+}
+trap finish_runtime EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
+if [ -d /sys/module/pecm30_md_loader ]; then
+	rmmod pecm30_md_loader
+fi
+if [ -d /sys/module/pecm30_scp_probe ]; then
+	rmmod pecm30_scp_probe
+fi
+if [ "$cold_scp" = --cold-scp ]; then
+	insmod "$module_path" inspect=1 power_off_only=1
+	rmmod pecm30_md_loader
+	if [ -d /sys/module/scp_pwr2 ]; then
+		rmmod scp_pwr2
+	fi
+	set --
+	if [ "$imu_policy" = --ap-owned-imu ]; then
+		set -- ap_owns_imu=1
+	fi
+	if [ "$logger_mode" = --scp-logger ]; then
+		set -- "$@" shared_region=1 defer_release=1
+	fi
+	insmod "$scp_assets/scp-pwr2.ko" stage=5 fw_load=1 reset_mode=1 \
+		awake_enable=0 clear_mbox=1 ready_poll_ms=8000 \
+		fw="$scp_tcm" stage_restore=1 \
+		stage_addr=0x97b00000 stage_size=0x2013cd \
+		stage_file="$scp_assets/scp-dram-full.bin" dram_restore=0 image_set=0 "$@"
+	if [ "$imu_policy" = --ap-owned-imu ]; then
+		for parameter in ap_owns_imu sensor_policy_ready; do
+			value=$(cat "$scp_parameters/$parameter")
+			printf '%s=%s\n' "$parameter" "$value" >> "$evidence_dir/scp-policy.txt"
+			test "$value" = Y
+		done
+	fi
+	if [ "$logger_mode" = --scp-logger ]; then
+		for parameter in shared_region shared_region_ready; do
+			value=$(cat "$scp_parameters/$parameter")
+			printf '%s=%s\n' "$parameter" "$value" >> "$evidence_dir/scp-policy.txt"
+			test "$value" = Y
+		done
+		test "$(cat "$scp_parameters/prepared")" = Y
+		insmod "$scp_assets/pecm30-scp-logger.ko" start=1 arm=1
+		test "$(cat /sys/module/pecm30_scp_logger/parameters/armed)" = Y
+		printf '1\n' > "$scp_parameters/release_core"
+		test "$(cat "$scp_parameters/released")" = Y
+		for parameter in initialized init_consumed; do
+			test "$(cat "/sys/module/pecm30_scp_logger/parameters/$parameter")" = Y
+		done
+		test "$(cat /sys/module/pecm30_scp_logger/parameters/last_error)" = 0
+	fi
+	if [ "${sensor_mode:-}" = --scp-sensor-events ]; then
+		insmod "$scp_assets/pecm30-scp-sensor-event.ko" start=1
+		test "$(cat /sys/module/pecm30_scp_sensor_event/parameters/received)" = Y
+		test "$(cat /sys/module/pecm30_scp_sensor_event/parameters/last_error)" = 0
+		test "$(cat /sys/module/pecm30_scp_sensor_event/parameters/unexpected)" = 0
+	fi
+fi
+insmod "$module_path" inspect=1 release=1 hs1_action=2 poll_ms=30000 \
+	md_stall_ms=10000 service=1 service_ms=0 service_poll_ms=2 \
+	post_hs2_ms=0 sys_done_force=0 fs_seq_mode=3 fs_stream_chunk=3456 \
+	fs_read_cap=0 fs_skip_nvram=0 ccif_kick_mode=1 ccif_kick_wait_us=0 \
+	ccb_init=1 ccb_guard=0 ctl4_reply=0 ccism_done=0 at_presend=0 \
+	at_tx_trace=0 at_rx_dump=0 fs_hdr_trace=1
+
+if [ "$(cat "$parameters/ccism_hs2_seen")" != Y ]; then
+	printf '%s\n' 'FAIL: actual HS2 control packet was not received.'
+	exit 1
+fi
+if [ "$(cat "$parameters/md_exceptions")" != 0 ]; then
+	printf '%s\n' 'FAIL: modem entered exception before the SCP handshake.'
+	exit 1
+fi
+test -r "$parameters/ccism_scp_supported"
+if [ "$(cat "$parameters/ccism_scp_supported")" = Y ]; then
+set -- probe=0 send=1 clear_ccism=1 \
+	ccism_base=0x8e0bd000 poll_ms=0 \
+	ack_reply=1 send_md_state=0
+if [ -n "$verified_probe" ]; then
+	set -- "$@" skip_awake=0 async_shm=1 recv_timeout_ms=600000
+else
+	set -- "$@" recv_timeout_ms=2000
+fi
+insmod "$probe_module" "$@"
+if [ -n "$verified_probe" ]; then
+	shm_owned=1
+	python3 "$scp_assets/pecm30-scp-wait.py" "$evidence_dir/shm-receive.jsonl" --capture-ccism
+	test "$(cat /sys/module/pecm30_scp_probe/parameters/shm_init_ok)" = Y
+fi
+printf '1\n' > "$parameters/ccism_done"
+sleep 0.1
+rmmod pecm30_scp_probe
+shm_owned=0
+set -- probe=0 send=0 ccism_base=0x8e0bd000 \
+	poll_ms=0 send_md_state=1 md_state=2
+if [ -n "$verified_probe" ]; then
+	set -- "$@" skip_awake=0
+fi
+insmod "$probe_module" "$@"
+if [ -n "$verified_probe" ]; then
+	test "$(cat /sys/module/pecm30_scp_probe/parameters/md_state_ok)" = Y
+	python3 "$scp_assets/pecm30-scp-wait.py" "$evidence_dir/ccism-after-md-state.json" --snapshot-only
+fi
+else
+	test "$(cat "$parameters/ccism_scp_supported")" = N
+	printf '%s\n' '{"state":"stock-SCP-CCISM-not-negotiated","SHM_INIT_sent":false,"MD_STATE_sent":false,"ring_initialized":false}' \
+		> "$evidence_dir/stock-scp-ccism.json"
+fi
+
+python3 - "$evidence_dir/at.log" <<'PY'
+import os
+import select
+import sys
+import time
+
+descriptor = os.open('/dev/ccci_at', os.O_RDWR | os.O_NONBLOCK)
+with open(sys.argv[1], 'wb', buffering=0) as log:
+    for command in (b'AT\r\n', b'ATI\r\n', b'AT+CGMR\r\n'):
+        response = bytearray()
+        log.write(b'TX: ' + command)
+        os.write(descriptor, command)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if select.select([descriptor], [], [], 0.2)[0]:
+                try:
+                    received = os.read(descriptor, 8192)
+                    response.extend(received)
+                    log.write(received)
+                except BlockingIOError:
+                    pass
+        if b'\r\nOK\r\n' not in response:
+            raise SystemExit(f'FAIL: no OK response to {command!r}')
+os.close(descriptor)
+PY
+
+sleep 2
+for parameter in ccism_hs2_seen md_exceptions control_ack_seen at_rx_pkts \
+	at_tx_pkts fs_requests rpc_requests rpc_errors vmodem_uv_before \
+	vmodem_uv_after vsram_md_uv_before vsram_md_uv_after; do
+	printf '%s=%s\n' "$parameter" "$(cat "$parameters/$parameter")"
+done | tee "$evidence_dir/status.txt"
+printf '1\n' > "$parameters/spm_dump"
+sleep 0.1
+cat "$evidence_dir/at.log"
+if [ "$(cat "$parameters/md_exceptions")" != 0 ]; then
+	printf '%s\n' 'FAIL: modem entered exception.'
+	exit 1
+fi
+printf '%s\n' 'PASS: HS2, negotiated runtime profile and AT response observed.'

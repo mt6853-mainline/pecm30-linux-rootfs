@@ -1,0 +1,3 @@
+86516aa34719a3532b207cef8a8ec9dde2c0dd7b49aae143fa60eec07cd8b283  docs/firmware/PECM30/lk/lk.img
+542be88b619a0d0e5069a39b2f8ec2ead0878faa1cfd8e3a2416757b1645c4b0  artifacts/boot-mainline.img
+f4f4a0f440fe0e88779a7c4e68bb7dbbf7e5e60f54339ec1c760d5b151a2e22b  device-info/fastboot-boot-failure/console-ramoops

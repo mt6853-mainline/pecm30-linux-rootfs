@@ -1,0 +1,525 @@
+{
+  "source": "Captured PECM30 stock boot partition, decompressed ARM64 Image",
+  "image_sha256": "276400d33dcd9036dcd35ba4f99ca2a0d60378eb13f0a0e9f0813c5b6a787ae4",
+  "image_link_base": "0xffffff8008080000",
+  "scope": "Six audited domains only. Event offsets are relative to their register blocks. Power callbacks use the common upstream sequence; the bus/SRAM events record the stock routines.",
+  "register_blocks": {
+    "infra": "0x10001000",
+    "spm": "0x10006000",
+    "infra_bcrm": "0x10215000"
+  },
+  "stock_global_pointer_offsets": {
+    "infra": "0x3f0a408",
+    "spm": "0x3f0a420",
+    "infra_bcrm": "0x3f0a428"
+  },
+  "domains": [
+    {
+      "name": "mfg0",
+      "id": 0,
+      "parent": null,
+      "control": "0x308",
+      "status_mask": "0x4",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x7534a0",
+        "power": "0x7535a0"
+      },
+      "bus_off": [],
+      "bus_on": [],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x308",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x308",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x308",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x308",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_mfg0_bus_prot(int a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w9\n  _DWORD *v4; // x8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 2;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 776LL);\n  v4 = (_DWORD *)(MEMORY[0x3F0A420] + 776LL);\n  if ( a1 != 0 )\n  {\n    *v4 = v3 & 0xFFFFFEFF;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 776LL) & 0x1000) != 0 )\n      sub_7528A0();\n  }\n  else\n  {\n    *v4 = v3 | 0x100;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 776LL) & 0x1000) == 0 )\n      sub_7528A0();\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A404] += 2;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0();\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_mfg0_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 21;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 776LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 776LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 4) == 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 4) == 0 )\n      a1 = ((__int64 (*)(void))sub_7528A0)();\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 776LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 4) != 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 4) != 0 )\n      a1 = ((__int64 (*)(void))sub_7528A0)();\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    },
+    {
+      "name": "mfg1",
+      "id": 1,
+      "parent": 0,
+      "control": "0x30c",
+      "status_mask": "0x8",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x7537f0",
+        "power": "0x753be0"
+      },
+      "bus_off": [
+        {
+          "op": "write",
+          "block": "infra_bcrm",
+          "offset": "0x4c",
+          "value": "0x1000"
+        },
+        {
+          "op": "poll",
+          "block": "infra_bcrm",
+          "offset": "0x4c",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2a8",
+          "value": "0x200000"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x258",
+          "mask": "0x200000",
+          "ack": "0x200000"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x714",
+          "value": "0x60"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x724",
+          "mask": "0x60",
+          "ack": "0x60"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2a0",
+          "value": "0x600000"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x228",
+          "mask": "0x600000",
+          "ack": "0x600000"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x714",
+          "value": "0x80"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x724",
+          "mask": "0x80",
+          "ack": "0x80"
+        }
+      ],
+      "bus_on": [
+        {
+          "op": "write",
+          "block": "infra_bcrm",
+          "offset": "0x4c",
+          "value": "0x1800"
+        },
+        {
+          "op": "poll",
+          "block": "infra_bcrm",
+          "offset": "0x4c",
+          "mask": "0x1800",
+          "ack": "0x1800"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2a4",
+          "value": "0x600000"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x718",
+          "value": "0x80"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2ac",
+          "value": "0x200000"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x718",
+          "value": "0x60"
+        }
+      ],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x30c",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x30c",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x30c",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x30c",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_mfg1_bus_prot(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 3;\n  MEMORY[0x3F0A400] = a1;\n  if ( (_DWORD)a1 != 0 )\n  {\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~0x100u;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 780LL) & 0x1000) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A428] + 76LL) = 6144;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A428] + 76LL) & 0x1800) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 676LL) = 6291456;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 1816LL) = 128;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 684LL) = 0x200000;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 1816LL) = 96;\n    __dsb(0xFu);\n    v3 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *(_DWORD *)(MEMORY[0x3F0A428] + 76LL) = 4096;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A428] + 76LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 680LL) = 0x200000;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A408] + 600LL) & 0x200000) == 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 1812LL) = 96;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A408] + 1828LL) & 0x60) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 672LL) = 6291456;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A408] + 552LL) & 0x600000) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 1812LL) = 128;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A408] + 1828LL) & 0x80) == 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) |= 0x100u;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 780LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n    v3 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v3 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_mfg1_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 22;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 780LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 780LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 8) == 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 8) == 0 )\n      a1 = sub_7528A0(a1);\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 780LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 8) != 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 8) != 0 )\n      a1 = sub_7528A0(a1);\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    },
+    {
+      "name": "mfg2",
+      "id": 2,
+      "parent": 1,
+      "control": "0x310",
+      "status_mask": "0x10",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x753e30",
+        "power": "0x753f30"
+      },
+      "bus_off": [],
+      "bus_on": [],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x310",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x310",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x310",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x310",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_mfg2_bus_prot(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w9\n  _DWORD *v4; // x8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 4;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 784LL);\n  v4 = (_DWORD *)(MEMORY[0x3F0A420] + 784LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 & 0xFFFFFEFF;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 784LL) & 0x1000) != 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  else\n  {\n    *v4 = v3 | 0x100;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 784LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A404] += 2;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_mfg2_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 23;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 784LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 784LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x10) == 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x10) == 0 )\n      a1 = sub_7528A0(a1);\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 784LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x10) != 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x10) != 0 )\n      a1 = sub_7528A0(a1);\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    },
+    {
+      "name": "mfg3",
+      "id": 3,
+      "parent": 1,
+      "control": "0x314",
+      "status_mask": "0x20",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x754180",
+        "power": "0x754280"
+      },
+      "bus_off": [],
+      "bus_on": [],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x314",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x314",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x314",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x314",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_mfg3_bus_prot(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w9\n  _DWORD *v4; // x8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 5;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 788LL);\n  v4 = (_DWORD *)(MEMORY[0x3F0A420] + 788LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 & 0xFFFFFEFF;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 788LL) & 0x1000) != 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  else\n  {\n    *v4 = v3 | 0x100;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 788LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A404] += 2;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_mfg3_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 24;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 788LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 788LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x20) == 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x20) == 0 )\n      a1 = sub_7528A0(a1);\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 788LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x20) != 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x20) != 0 )\n      a1 = sub_7528A0(a1);\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    },
+    {
+      "name": "mfg5",
+      "id": 4,
+      "parent": 1,
+      "control": "0x31c",
+      "status_mask": "0x80",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x7544d0",
+        "power": "0x7545d0"
+      },
+      "bus_off": [],
+      "bus_on": [],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x31c",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x31c",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x31c",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x31c",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_mfg5_bus_prot(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w9\n  _DWORD *v4; // x8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 6;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 796LL);\n  v4 = (_DWORD *)(MEMORY[0x3F0A420] + 796LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 & 0xFFFFFEFF;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 796LL) & 0x1000) != 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  else\n  {\n    *v4 = v3 | 0x100;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 796LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A404] += 2;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_mfg5_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 25;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 796LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 796LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x80) == 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x80) == 0 )\n      a1 = sub_7528A0(a1);\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 796LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x80) != 0 || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x80) != 0 )\n      a1 = sub_7528A0(a1);\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    },
+    {
+      "name": "disp",
+      "id": 5,
+      "parent": null,
+      "control": "0x350",
+      "status_mask": "0x100000",
+      "status_registers": [
+        "0x16c",
+        "0x170"
+      ],
+      "stock_functions": {
+        "bus_protection": "0x755db0",
+        "power": "0x756160"
+      },
+      "bus_off": [
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2d4",
+          "value": "0x5011405"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x2ec",
+          "mask": "0x5011405",
+          "ack": "0x5011405"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0xdcc",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0xdd8",
+          "mask": "0x100",
+          "ack": "0x100"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2a0",
+          "value": "0x800040"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x228",
+          "mask": "0x800040",
+          "ack": "0x800040"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2d4",
+          "value": "0xa02000a"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0x2ec",
+          "mask": "0xa02000a",
+          "ack": "0xa02000a"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0xdcc",
+          "value": "0x200"
+        },
+        {
+          "op": "poll",
+          "block": "infra",
+          "offset": "0xdd8",
+          "mask": "0x200",
+          "ack": "0x200"
+        }
+      ],
+      "bus_on": [
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2a4",
+          "value": "0x800040"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2d8",
+          "value": "0xa02000a"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0xdd0",
+          "value": "0x200"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0x2d8",
+          "value": "0x5011405"
+        },
+        {
+          "op": "write",
+          "block": "infra",
+          "offset": "0xdd0",
+          "value": "0x100"
+        }
+      ],
+      "sram_off": [
+        {
+          "op": "set",
+          "block": "spm",
+          "offset": "0x350",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x350",
+          "mask": "0x1000",
+          "ack": "0x1000"
+        }
+      ],
+      "sram_on": [
+        {
+          "op": "clear",
+          "block": "spm",
+          "offset": "0x350",
+          "value": "0x100"
+        },
+        {
+          "op": "poll",
+          "block": "spm",
+          "offset": "0x350",
+          "mask": "0x1000",
+          "ack": "0x0"
+        }
+      ],
+      "audited_pseudocode": {
+        "bus_protection": "__int64 __fastcall spm_mtcmos_ctrl_dis_bus_prot(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 12;\n  MEMORY[0x3F0A400] = a1;\n  if ( (_DWORD)a1 != 0 )\n  {\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~0x100u;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 848LL) & 0x1000) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 676LL) = 8388672;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 728LL) = 167903242;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 3536LL) = 512;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 728LL) = 83956741;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A408] + 3536LL) = 256;\n    __dsb(0xFu);\n    v3 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *(_DWORD *)(MEMORY[0x3F0A408] + 724LL) = 83956741;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A408] + 748LL) & 0x5011405) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 3532LL) = 256;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A408] + 3544LL) & 0x100) == 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 672LL) = 8388672;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A408] + 552LL) & 0x800040) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 724LL) = 167903242;\n    __dsb(0xFu);\n    for ( ; (~*(_DWORD *)(MEMORY[0x3F0A408] + 748LL) & 0xA02000A) != 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A408] + 3532LL) = 512;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A408] + 3544LL) & 0x200) == 0; a1 = sub_7528A0(a1) )\n      ;\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) |= 0x100u;\n    __dsb(0xFu);\n    for ( ; (*(_DWORD *)(MEMORY[0x3F0A420] + 848LL) & 0x1000) == 0; a1 = sub_7528A0(a1) )\n      ;\n    v3 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v3 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}",
+        "power": "__int64 __fastcall spm_mtcmos_ctrl_dis_pwr(__int64 a1)\n{\n  _QWORD *v1; // x18\n  __int64 v2; // x30\n  int v3; // w8\n  int *v4; // x9\n  int v5; // w8\n\n  *v1 = v2;\n  MEMORY[0x3F0A404] = 0;\n  MEMORY[0x3F0A3FC] = 31;\n  MEMORY[0x3F0A400] = a1;\n  v3 = *(_DWORD *)(MEMORY[0x3F0A420] + 848LL);\n  v4 = (int *)(MEMORY[0x3F0A420] + 848LL);\n  if ( (_DWORD)a1 != 0 )\n  {\n    *v4 = v3 | 4;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) |= 8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x100000) == 0\n         || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x100000) == 0 )\n      a1 = sub_7528A0(a1);\n    MEMORY[0x3F0A410] = 0;\n    MEMORY[0x3F0A414] = 0;\n    MEMORY[0x3F0A418] = 0;\n    MEMORY[0x3F0A419] = 0;\n    MEMORY[0x3F0A41A] = 0;\n    ++MEMORY[0x3F0A404];\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~2u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) |= 1u;\n    __dsb(0xFu);\n    v5 = MEMORY[0x3F0A404];\n  }\n  else\n  {\n    *v4 = v3 | 2;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) |= 0x10u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~1u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~4u;\n    __dsb(0xFu);\n    *(_DWORD *)(MEMORY[0x3F0A420] + 848LL) &= ~8u;\n    __dsb(0xFu);\n    while ( (*(_DWORD *)(MEMORY[0x3F0A420] + 364LL) & 0x100000) != 0\n         || (*(_DWORD *)(MEMORY[0x3F0A420] + 368LL) & 0x100000) != 0 )\n      a1 = sub_7528A0(a1);\n    v5 = MEMORY[0x3F0A404] + 1;\n  }\n  MEMORY[0x3F0A410] = 0;\n  MEMORY[0x3F0A414] = 0;\n  MEMORY[0x3F0A418] = 0;\n  MEMORY[0x3F0A404] = v5 + 1;\n  MEMORY[0x3F0A419] = 0;\n  MEMORY[0x3F0A41A] = 0;\n  sub_7528A0(a1);\n  return 0;\n}"
+      }
+    }
+  ]
+}

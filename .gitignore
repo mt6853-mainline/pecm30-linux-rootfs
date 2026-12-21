@@ -1,0 +1,53 @@
+# Local build outputs and extracted device inputs
+/out/
+/artifacts/
+/build/
+/work/
+/reference/
+/device-info/
+/linux/
+/initramfs/
+__pycache__/
+*.py[cod]
+
+# Compiled artifacts, firmware and images
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.so
+*.so.*
+*.a
+*.elf
+*.img
+*.dtb
+*.dtbo
+*.bin
+*.cpio
+*.cpio.gz
+*.zst
+*.tar
+*.tar.gz
+*.tar.xz
+*.zip
+*.qcow2
+*.raw
+
+# Logs, backups and editor files
+*.log
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Screenshots and generated media
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.pdf

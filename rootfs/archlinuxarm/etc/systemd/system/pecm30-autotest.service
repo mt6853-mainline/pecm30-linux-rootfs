@@ -1,0 +1,6 @@
+[Unit]
+Description=Retired unsafe PECM30 bring-up autotest
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/false

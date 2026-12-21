@@ -1,0 +1,184 @@
+#!/bin/busybox sh
+
+export PATH=/bin
+export HOME=/
+export TERM=linux
+export PS1='pecm30-busybox # '
+
+/bin/busybox mkdir -p /dev /proc /sys /run
+/bin/busybox mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev
+[ -c /dev/console ] || /bin/busybox mknod -m 600 /dev/console c 5 1
+exec </dev/console >/dev/console 2>&1
+
+boot_failure()
+{
+    printf '[pecm30-busybox] BOOTSTRAP FAILED: %s\n' "$*"
+    while :; do /bin/busybox sleep 60; done
+}
+
+/bin/busybox mount -t proc -o nosuid,nodev,noexec proc /proc || boot_failure proc
+/bin/busybox mount -t sysfs -o nosuid,nodev,noexec sysfs /sys || boot_failure sysfs
+/bin/busybox mkdir -p /sys/kernel/config /sys/kernel/debug /sys/fs/pstore
+/bin/busybox mount -t configfs configfs /sys/kernel/config || boot_failure configfs
+/bin/busybox mount -t debugfs debugfs /sys/kernel/debug
+/bin/busybox mount -t pstore pstore /sys/fs/pstore
+
+log()
+{
+    message="[pecm30-busybox] $*"
+    printf '%s\n' "$message"
+    printf '%s\n' "$message" >> /run/busybox-usb.log
+    [ ! -c /dev/kmsg ] || printf '<6>%s\n' "$message" > /dev/kmsg
+    [ ! -c /dev/pmsg0 ] || printf '%s\n' "$message" > /dev/pmsg0
+}
+
+usb_phase()
+{
+    printf '%s\n' "$1" > /run/usb-phase
+    log "USB phase=$1"
+}
+
+device_serial()
+{
+    for node in /sys/firmware/devicetree/base/firmware/android/serialno \
+        /sys/firmware/devicetree/base/chosen/serialno \
+        /sys/firmware/devicetree/base/serial-number; do
+        [ -r "$node" ] || continue
+        serial_number=$(/bin/busybox tr -d '\000' < "$node")
+        [ -z "$serial_number" ] || { printf '%s\n' "$serial_number"; return; }
+    done
+    for token in $(/bin/busybox cat /proc/cmdline); do
+        case "$token" in
+            androidboot.serialno=*|oplusboot.serialno=*)
+                printf '%s\n' "${token#*=}"
+                return
+                ;;
+        esac
+    done
+    return 1
+}
+
+setup_usb()
+{
+    usb_phase identity
+    serial_number=$(device_serial) || return 1
+    case "$serial_number" in
+        ''|*[!A-Za-z0-9_-]*) log 'invalid USB serial'; return 1 ;;
+    esac
+    [ "${#serial_number}" -le 64 ] || return 1
+    gadget=/sys/kernel/config/usb_gadget/pecm30-busybox
+    usb_phase create-gadget
+    log "creating ACM gadget; serial=$serial_number"
+    /bin/busybox mkdir -p "$gadget" || return 1
+    printf '0x18d1\n' > "$gadget/idVendor" || return 1
+    printf '0x4ee7\n' > "$gadget/idProduct" || return 1
+    printf '0x0200\n' > "$gadget/bcdUSB" || return 1
+    /bin/busybox mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409" || return 1
+    printf '%s\n' "$serial_number" > "$gadget/strings/0x409/serialnumber" || return 1
+    printf 'OPPO\n' > "$gadget/strings/0x409/manufacturer" || return 1
+    printf 'PECM30 BusyBox USB diagnostic\n' > "$gadget/strings/0x409/product" || return 1
+    printf 'ACM only\n' > "$gadget/configs/c.1/strings/0x409/configuration" || return 1
+    printf '100\n' > "$gadget/configs/c.1/MaxPower" || return 1
+    usb_phase create-acm
+    /bin/busybox mkdir -p "$gadget/functions/acm.usb0" || return 1
+    usb_phase link-acm
+    /bin/busybox ln -s "$gadget/functions/acm.usb0" "$gadget/configs/c.1/acm.usb0" || return 1
+    usb_phase wait-udc
+    attempt=0
+    while [ "$attempt" -lt 30 ]; do
+        for controller in /sys/class/udc/*; do
+            [ -e "$controller" ] || continue
+            usb_phase bind-udc
+            log "binding UDC ${controller##*/}"
+            printf '%s\n' "${controller##*/}" > "$gadget/UDC" || return 1
+            usb_phase bound
+            log 'ACM bound; waiting for host enumeration'
+            return 0
+        done
+        attempt=$((attempt + 1))
+        /bin/busybox sleep 1
+    done
+    log 'UDC unavailable'
+    return 1
+}
+
+connection_status()
+{
+    typec_found=0
+    for port in /sys/class/typec/port*; do
+        [ -r "$port/data_role" ] || continue
+        typec_found=1
+        partner=absent
+        [ ! -e "$port-partner" ] || partner=present
+        log "${port##*/} partner=$partner"
+    done
+    [ "$typec_found" -ne 0 ] || log 'Type-C port unavailable'
+
+    irq_line=$(/bin/busybox grep -F mt6360-tcpc /proc/interrupts) || irq_line=unavailable
+    log "TCPC IRQ: $irq_line"
+
+    tcpm_found=0
+    for trace in /sys/kernel/debug/usb/tcpm-*/log; do
+        [ -r "$trace" ] || continue
+        tcpm_found=1
+        trace_directory=${trace%/log}
+        history=/run/${trace_directory##*/}.log
+        if ! /bin/busybox cat "$trace" > /run/tcpm-new.log; then
+            log 'TCPM log read failed'
+            continue
+        fi
+        if [ -s /run/tcpm-new.log ]; then
+            /bin/busybox cat /run/tcpm-new.log >> "$history"
+            /bin/busybox tail -n 256 "$history" > "$history.tmp"
+            /bin/busybox mv "$history.tmp" "$history"
+        fi
+        if [ -s "$history" ]; then
+            /bin/busybox tail -n 4 "$history" | while IFS= read -r entry; do
+                log "TCPM $entry"
+            done
+        else
+            log 'TCPM log empty'
+        fi
+    done
+    [ "$tcpm_found" -ne 0 ] || log 'TCPM debug log unavailable'
+}
+
+log "PID 1 ready; kernel=$(/bin/busybox uname -r); rootfs is RAM only"
+log 'No systemd, block mounts, watchdog access, audio or USB role writes'
+(
+    if setup_usb; then
+        while :; do
+            log 'starting USB serial shell'
+            /bin/busybox setsid /bin/busybox getty -L -n -l /bin/sh 115200 ttyGS0 vt100
+            /bin/busybox sleep 1
+        done
+    else
+        log 'USB setup failed; preserving the RAM console'
+    fi
+) &
+
+while :; do
+    /bin/busybox sleep 10
+    log "alive; uptime=$(/bin/busybox cat /proc/uptime)"
+    [ ! -r /run/usb-phase ] || log "phase=$(/bin/busybox cat /run/usb-phase)"
+    for binding in /sys/kernel/config/usb_gadget/*/UDC; do
+        [ -r "$binding" ] || continue
+        bound=$(/bin/busybox cat "$binding")
+        log "bound UDC=${bound:-none}"
+    done
+    for role in /sys/class/usb_role/*/role; do
+        [ ! -r "$role" ] || log "role=$(/bin/busybox cat "$role")"
+    done
+    for state in /sys/class/udc/*/state; do
+        [ ! -r "$state" ] || log "UDC state=$(/bin/busybox cat "$state")"
+    done
+    for property in /sys/class/typec/port*/data_role /sys/class/typec/port*/power_role; do
+        [ ! -r "$property" ] || log "${property##*/}=$(/bin/busybox cat "$property")"
+    done
+    for property in /sys/class/power_supply/*/online; do
+        [ -r "$property" ] || continue
+        supply=${property%/online}
+        log "${supply##*/} online=$(/bin/busybox cat "$property")"
+    done
+    connection_status
+done

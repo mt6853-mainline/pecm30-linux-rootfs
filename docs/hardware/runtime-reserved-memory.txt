@@ -1,0 +1,153 @@
+[/reserved-memory/mblock-30-DPM-reserved]
+compatible = mediatek,DPM-reserved
+reg = 0 -1703936 0 1638400
+[/reserved-memory/mblock-29-mediatek,reserve-memory-adsp]
+compatible = mediatek,mediatek,reserve-memory-adsp
+reg = 0 1979711488 0 10616832
+[/reserved-memory/mblock-28-ap_md_c_smem]
+compatible = mediatek,ap_md_c_smem
+reg = 0 -2013265920 0 88473600
+[/reserved-memory/mblock-27-ap_md_nc_smem]
+compatible = mediatek,ap_md_nc_smem
+reg = 0 -1912602624 0 3145728
+[/reserved-memory/mblock-26-drdi_memory]
+compatible = mediatek,drdi_memory
+reg = 0 -502071296 0 3276800
+[/reserved-memory/mblock-25-md_mem_usage]
+compatible = mediatek,md_mem_usage
+reg = 0 -82313216 0 35127296
+[/reserved-memory/mblock-24-md_mem_usage]
+compatible = mediatek,md_mem_usage
+reg = 0 -469762048 0 126615552
+[/reserved-memory/mblock-23-md_mem_usage]
+compatible = mediatek,md_mem_usage
+reg = 0 -486539264 0 1376256
+[/reserved-memory/mblock-22-md_mem_usage]
+compatible = mediatek,md_mem_usage
+reg = 0 -498794496 0 65536
+[/reserved-memory/mblock-21-md_mem_usage]
+compatible = mediatek,md_mem_usage
+reg = 0 -536870912 0 34799616
+[/reserved-memory/mblock-20-ccci_tag_mem]
+compatible = mediatek,ccci_tag_mem
+reg = 0 -1074331648 0 65536
+[/reserved-memory/mblock-19-SCP-reserved]
+compatible = mediatek,SCP-reserved
+reg = 0 -1750073344 0 5242880
+[/reserved-memory/mblock-18-SPM-reserved]
+compatible = mediatek,SPM-reserved
+reg = 0 2013200384 0 65536
+[/reserved-memory/mblock-17-vpu_binary]
+compatible = mediatek,vpu_binary
+reg = 0 -1209597952 0 28901376
+[/reserved-memory/mblock-16-framebuffer]
+compatible = mediatek,framebuffer
+reg = 0 2048983040 0 31391744
+[/reserved-memory/mblock-15-minirdump]
+compatible = mediatek,minirdump
+reg = 0 1292828672 0 65536
+[/reserved-memory/mblock-14-pstore]
+compatible = mediatek,pstore
+reg = 0 1291911168 0 917504
+[/reserved-memory/mblock-13-ram_console]
+compatible = mediatek,ram_console
+reg = 0 1291845632 0 65536
+[/reserved-memory/mblock-12-PICACHU]
+compatible = mediatek,PICACHU
+reg = 0 1609564160 0 524288
+[/reserved-memory/mblock-11-MCUPM-reserved]
+compatible = mediatek,MCUPM-reserved
+reg = 0 2080374784 0 1048576
+[/reserved-memory/mblock-10-tee-reserved]
+compatible = mediatek,tee-reserved
+reg = 0 2081423360 0 61865984
+[/reserved-memory/mblock-9-SSPM-reserved]
+compatible = mediatek,SSPM-reserved
+reg = 0 2146107392 0 1048576
+[/reserved-memory/mblock-8-tee-secmem]
+compatible = mediatek,tee-secmem
+reg = 0 2143289344 0 2097152
+[/reserved-memory/mblock-7-atf-log-reserved]
+compatible = mediatek,atf-log-reserved
+reg = 0 -1075838976 0 262144
+[/reserved-memory/mblock-6-atf-ramdump-reserved]
+compatible = mediatek,atf-ramdump-reserved
+reg = 0 -1074266112 0 524288
+[/reserved-memory/mblock-5-atf-reserved]
+compatible = mediatek,atf-reserved
+reg = 0 1289748480 0 2097152
+[/reserved-memory/mblock-4-log_store]
+compatible = mediatek,log_store
+reg = 0 2147217408 0 262144
+[/reserved-memory/mblock-3-emi_mbist_buf]
+compatible = mediatek,emi_mbist_buf
+reg = 0 2147479552 0 4096
+[/reserved-memory/mblock-2-dramc-rk1]
+compatible = mediatek,dramc-rk1
+reg = 2 1073737728 0 4096
+[/reserved-memory/mblock-1-dramc-rk0]
+compatible = mediatek,dramc-rk0
+reg = 1 1073737728 0 4096
+[/reserved-memory/zone-movable-cma-memory]
+compatible = mediatek,zone_movable_cma
+size = 0 889192448
+alignment = 0 16777216
+alloc-ranges = 0 -1073741824 4 0
+[/reserved-memory/reserve-memory-dram_r1_dummy_read]
+compatible = reserve-memory-dram_r1_dummy_read
+size = 0 4096
+alignment = 0 4096
+alloc-ranges = 1 1073741824 0 -4096
+[/reserved-memory/reserve-memory-dram_r0_dummy_read]
+compatible = reserve-memory-dram_r0_dummy_read
+size = 0 4096
+alignment = 0 4096
+alloc-ranges = 0 1442840576 0 166723584
+[/reserved-memory/reserve-memory-ssmr]
+compatible = mediatek,reserve-memory-ssmr
+size = 0 4096
+alignment = 0 4096
+alloc-ranges = 0 -1073741824 4 0
+[/reserved-memory/zmc-default]
+compatible = mediatek,zone_movable_cma
+size = 0 889192448
+alignment = 0 16777216
+alloc-ranges = 0 -1073741824 4 0
+status = disabled
+[/reserved-memory/ion-carveout-heap]
+compatible = mediatek,ion-carveout-heap
+size = 0 49152
+alignment = 0 4096
+alloc-ranges = 0 1073741824 0 -2147483648
+[/reserved-memory/consys-reserve-memory]
+compatible = mediatek,consys-reserve-memory
+size = 0 4194304
+alignment = 0 16777216
+alloc-ranges = 0 1073741824 0 -2147483648
+[/reserved-memory/wifi-reserve-memory]
+compatible = shared-dma-pool
+size = 0 6291456
+alignment = 0 16777216
+alloc-ranges = 0 1073741824 0 -2147483648
+[/reserved-memory/reserve-memory-adsp_share]
+compatible = mediatek,reserve-memory-adsp_share
+size = 0 8650752
+alignment = 0 65536
+alloc-ranges = 0 1073741824 0 1073741824
+[/reserved-memory/reserve-memory-scp_share]
+compatible = mediatek,reserve-memory-scp_share
+size = 0 3145728
+alignment = 0 16777216
+alloc-ranges = 0 1342177280 0 1073741824
+[/reserved-memory/reserve-memory-sspm_share]
+compatible = mediatek,reserve-memory-sspm_share
+size = 0 5308416
+alignment = 0 65536
+alloc-ranges = 0 1073741824 0 1610612736
+status = 1869308281
+[/reserved-memory/reserve-memory-mcupm_share]
+compatible = mediatek,reserve-memory-mcupm_share
+size = 0 6356992
+alignment = 0 65536
+alloc-ranges = 0 1073741824 0 1610612736
+status = okay

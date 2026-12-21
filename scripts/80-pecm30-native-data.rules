@@ -1,0 +1,1 @@
+TEST=="/run/pecm30-gsm-mux/ready.json", SUBSYSTEM=="net", DRIVERS=="pecm30-dpmaif", ENV{NM_UNMANAGED}="0"

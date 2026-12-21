@@ -1,0 +1,25 @@
+[connection]
+id=PECM30 cmnet (manual, 30MB)
+uuid=5ef09435-dd8f-46c7-ac93-44b44a551a18
+type=gsm
+interface-name=ttyCCCI0
+autoconnect=false
+metered=1
+
+[gsm]
+apn=cmnet
+auto-config=false
+home-only=true
+network-id=46000
+
+[ipv4]
+method=auto
+may-fail=false
+never-default=true
+ignore-auto-routes=true
+ignore-auto-dns=true
+
+[ipv6]
+method=disabled
+
+[proxy]

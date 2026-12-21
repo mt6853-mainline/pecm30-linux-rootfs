@@ -1,0 +1,76 @@
+{
+  "file": "docs/firmware/PECM30/lk/lk.img",
+  "sha256": "86516aa34719a3532b207cef8a8ec9dde2c0dd7b49aae143fa60eec07cd8b283",
+  "file_size": 5242880,
+  "lk_name": "lk",
+  "lk_data_size": 1262008,
+  "lk_load_address": 1279262752,
+  "architecture": "ARM32/Thumb",
+  "fastboot_command_table": [
+    727580,
+    728346
+  ],
+  "has_standard_fastboot_boot": false,
+  "fastboot_commands": {
+    "getvar:": 727580,
+    "flash:": 727696,
+    "erase:": 727704,
+    "continue": 727736,
+    "reboot-bootloader": 727748,
+    "reboot-recovery": 727768,
+    "reboot-fastboot": 727784,
+    "download:": 727996,
+    "max-download-size": 728008
+  },
+  "partitions_found": 6,
+  "partitions_sample": [
+    {
+      "offset": 0,
+      "magic": "0x58881688",
+      "name": "lk",
+      "data_size": 1262008,
+      "extended": false,
+      "memory_address": 18446744073709551615
+    },
+    {
+      "offset": 1262528,
+      "magic": "0x58881688",
+      "name": "cert1",
+      "data_size": 1709,
+      "extended": false,
+      "memory_address": 18446744069720004216
+    },
+    {
+      "offset": 1264752,
+      "magic": "0x58881688",
+      "name": "cert2",
+      "data_size": 957,
+      "extended": false,
+      "memory_address": 18446744069720004216
+    },
+    {
+      "offset": 1266224,
+      "magic": "0x58881688",
+      "name": "lk_main_dtb",
+      "data_size": 162306,
+      "extended": false,
+      "memory_address": 18446744073709551615
+    },
+    {
+      "offset": 1429056,
+      "magic": "0x58881688",
+      "name": "cert1",
+      "data_size": 1709,
+      "extended": false,
+      "memory_address": 18446744069720004216
+    },
+    {
+      "offset": 1431280,
+      "magic": "0x58881688",
+      "name": "cert2",
+      "data_size": 957,
+      "extended": false,
+      "memory_address": 18446744069720004216
+    }
+  ]
+}

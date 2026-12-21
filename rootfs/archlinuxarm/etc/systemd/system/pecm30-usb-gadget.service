@@ -1,0 +1,15 @@
+[Unit]
+Description=PECM30 ACM and ECM USB gadget
+After=systemd-udevd.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pecm30-usb-gadget start
+ExecStop=/usr/local/sbin/pecm30-usb-gadget stop
+RemainAfterExit=yes
+TimeoutStartSec=35
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+{
+  "clk-mt6853.c": {
+    "sha256": "53c6863c462a1915102c28ec660e12621712e0e3e091296c27b7cbdb75e07c7d",
+    "repository": "Osilvfe/android_kernel_oppo_mt6853",
+    "commit": "0322de2fcec98f0938b9475e1014eb8cb9ac64a3"
+  },
+  "clk-mt6853-mfgcfg.c": {
+    "sha256": "6ffaf9dc370954c251ab3a12db9c3f9c092d0e9cd765a905a05f478ff6834b18",
+    "repository": "Osilvfe/android_kernel_oppo_mt6853",
+    "commit": "0322de2fcec98f0938b9475e1014eb8cb9ac64a3"
+  },
+  "mtk_gpufreq_plat.c": {
+    "sha256": "f29d27d502ac2c863e03afb12f5f7cdcac3be3f17a644f0e851790cb0df958d1",
+    "repository": "Osilvfe/android_kernel_oppo_mt6853",
+    "commit": "0322de2fcec98f0938b9475e1014eb8cb9ac64a3"
+  },
+  "mtk_gpufreq_internal_plat.h": {
+    "sha256": "a016f5cc76a8cc2188f990ea45fa4f30021d36f07439427cd0275c278d192379",
+    "repository": "Osilvfe/android_kernel_oppo_mt6853",
+    "commit": "0322de2fcec98f0938b9475e1014eb8cb9ac64a3"
+  },
+  "mesa-v7.xml": {
+    "sha256": "86dbf1bea455c5f8fd47848e863b72d78e20fd4dba79b890166d97b19c2b10f0",
+    "reference": "Mesa mesa-24.3.0 src/panfrost/lib/genxml/v7.xml"
+  }
+}

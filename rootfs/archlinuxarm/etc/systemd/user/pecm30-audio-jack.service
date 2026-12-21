@@ -1,0 +1,13 @@
+[Unit]
+Description=PECM30 audio jack defaults and output routing
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/pecm30-audio-jack
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

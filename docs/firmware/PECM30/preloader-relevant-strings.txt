@@ -1,0 +1,260 @@
+   5f1e lK{D
+  27d6a LK{D
+  30260 JLKK	(
+  32321 	&Fc`lK
+  3e114 LK{D
+  471b1 hlK{D
+  48ca0 vutsrqponmlkjihgfedcba9876543210
+  48d3a 	j%s can't find boot device(%d)
+  48d78 %s:get_opporeserve1_add get partition error!
+  48da6 %s:%s partition start addr 0x%x, end addr 0x%x, nr_sects 0x%x, blksz 0x%x!
+  48df2 %s:get_opporeserve1_add_for_kernel get partition error!
+  48e2b %s:%s partition3 start addr 0x%x, end addr 0x%x, nr_sects 0x%x, blksz 0x%x!
+  48e8c OppoWritePlLog compare bootlog_size pass 
+  48eb7 bootlog0
+  48f3d %s:write log to emmc error, ret value = 0x%x
+  48f85 %s:blkdev_read head error, ret value = 0x%d
+  48fdb %s:boot_log_header.RomUpdate.main_on = %d fatal_err_happened %d 
+  4901d %s:boot_log_header.pon_count = %d cur_pos %d
+  4904b %s:blkdev_write to emmc error, ret value = 0x%d
+  491d9 BATTERY PRELOADER:ret=%d, bef FGADC_CON1=0x%x ,af:0x%x
+  49211 BATTERY PRELOADER:ret=%d, af FGADC_CON1:0x%x
+  49305 [fg_set_2sec_reboot]set PMIC_RG_SYSTEM_INFO_CON0_ADDR
+  49603 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/circbuf.c
+  4974f %s clk buf vrfck_hv_en=0x%x
+  4979a %s: PMIC_CLK_BUF?_STATUS 1/2/3/4/7=%d %d %d %d %d
+  497cd %s: PMIC_CLK_BUF?_OUTPUT_IMPEDANCE 1/2/3/4/7=%d %d %d %d %d
+  4980a %s: PMIC_CLK_BUF?_CONTROLS_FOR_DESENSE 2/3/4=%d %d %d
+  49926 boot_para
+  49d1f /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/core/download.c
+  49dcd %s usbdl_jump_da: %x
+  4a021 DUTY CLK_
+  4a36d Warning!! Clk Dly = %d, adjust to 0 !!
+  4ab27 fullk
+  4abc0 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/dramc_top.c
+  4ad09 for cold boot, always return 0
+  4add1 [dramc] init partition address is 0x%llx
+  4adfb [dramc] init partition address is incorrect !!!
+  4b210 [dramc] can't find boot device(%d)
+  4b234 [dramc] blkdev_read %s failed
+  4b28f [dramc] blkdev_write failed
+  4b47f /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/dramc_tracking.c
+  4b61d Test pattern error! Using default xtalk pattern
+  4b671 [GPT_PL]
+  4b743 %sparse_gpt_header fail, err(no dev)
+  4b769 %s get_gpt_header fail
+  4b781 %sparse_gpt_header fail, num_partition_entries(%d) overflow
+  4b84f %sFailure to find valid GPT.
+  4b8ab %sSuccess to find valid GPT.
+  4b905 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/emi.c
+  4be3d [I2C] Clk=%d,Id=%d,Mode=%x,St_rs=%x,Dma_en=%x,Op=%x,Poll_en=%x,Irq_stat=%x
+  4c627 download keys are pressed
+  4c642 %s, last boot up phase is %d, return %d.
+  4c679 %s: pmic continue reboot %d, trigger full pmic reset.
+  4c727 %s: off_lk 0x%x sz_lk 0x%x lk_flag 0x%x
+  4c750 %s: partition information is error.
+  4c7db %s: %s write log to emmc error, ret value = 0x%x
+  4c80d %s: write partition information is error.
+  4c838 %s: write partition offset error 0x%x.
+  4c860 %s: %s write emmc_log error 0x%x.
+  4c883 %s: %s write log_emmc_header error 0x%x.
+  4c8ad %s: store_size = 0, no need write to emmc, return directly.
+  4c8ea %s: %s-1 write log to emmc error, ret value = 0x%x
+  4c91e %s: %s-2 write log to emmc error, ret value = 0x%x
+  4c952 %s: %s-3 write log to emmc error, ret value = 0x%x
+  4c986 %s:log_to_emmc function flag 0x%x!
+  4ca6c %s:don't need to store to emmc, flag 0x%x!
+  4caae %s:last pl log size 0x%x, lk log size 0x%x!
+  4cadb %s: /* write preloader/lk log addr 0x%x size 0x%x, offset 0x%x*/
+  4cb1d %s: /* write ATF log addr 0x%x size %x, offset 0x%x*/
+  4cb8e %s:reboot_count %d, save_to_emmc %d.
+  4cbb4 %s:save last preload sram log offset 0x%x, size 0x%x!
+  4cbeb %s: continue reboot %d, trigger full pmic reset.
+  4cc1d %s:log_to_emmc get partition error!
+  4cc42 %s:%s partition start addr 0x%llx, end addr 0x%llx, partition size 0x%llx, nr_sects 0x%x, blksz 0x%x!
+  4ce2e AT+NBOOT
+  4ceef FASTBOOT
+  4cf56 %s %s partition not found
+  4cf74 %s lk partition not found
+  4cf93 %s lk2 partition not found
+  4cfaf %s lk active = %x, lk2 active = %x
+  4cfd3 %s Loading LK2 Partition...
+  4cff0 %s Loading LK Partition...
+  4d023 %s %s part. ATF load fail
+  4d03e %s %s part. ATF load addr:0x%x, size:0x%x
+  4d069 atf_dram
+  4d072 %s %s part. ATF dram load addr:0x%x, size:0x%x
+  4d0a2 %s %s part. TEE load fail
+  4d0bd %s %s part. TEE verify fail
+  4d0db %s jump to 0x%x
+  4d184 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/core/main.c
+  4d317 [OPPO_CUSTOM_PARTITION] usb_handshake when disable usbEnum!
+  4d371 sec_boot_check
+  4d3ba %s SSPM part. load fail
+  4d3fc %s SSPM partition missing - PM:0x%x, DM:0x%x (@0x%x)
+  4d49f %s SSPM Start %s ddr reserved mode (%s boot)
+  4d4cd LK addr: 0x%x, size: 0x%x
+  4d4e8 Warning: LK out of boundary.
+  4d50a %s bldr load tee part ret=0x%x, addr=0x%x
+  4d55e %s MCUPM part. load fail
+  4d578 %s MCUPM start with %s boot
+  4d595 %s MCUPM part. load & reset finished
+  4d5bb %s Second Bootloader Load Failed
+  4d5dd load images
+  4d5fd %s Others, jump to ATF
+  4d9cc [PL MTK] fail to get boot part
+  4d9ec [SD0] Current boot part is %d
+  4da0b [SD0] Set boot part as %d
+  4da3e eMMC cid: %x,%x,%x,%x
+  4da55 [SD%d] MMCv4 but HS unsupported
+  4db83 [SD%d] MMCA_VSN: %d. Skip EXT_CSD
+  4dc49 [SD%d] Out of block range: blknr(%d) > sd_blknr(%d)
+  4dd34 eMMC
+  4de38 [SD%d] Unknown MMCA version %d
+  4debc [SD%d] Fail in set blklen cmd, card state=0x%x
+  4deec [SD%d] Size: %d MB, Max.Speed: %d kHz, blklen(%d), nblks(%d)
+  4df51 [SD%d] Fail in MMC_CMD_SEND_OP_COND/SD_ACMD_SEND_OP_COND cmd
+  4dfc0 [%s]: msdc%d start mmc_init_card()
+  4e0a5 %s, mmc_set_part_config failed!! (%x)
+  4e0cc %s, mmc_set_part_config done!!
+  4e0ec %s, mmc_rpmb_part_ops failed!! (%x)
+  4e159 %s OppoCustPartLoadPartInf fail rc = %d
+  4e19c mmc rpmb key is already programmed!!
+  4e23c Authentication failure
+  4e28e Authentication key not yet programmed
+  4e5c7 [SD%d] SET_CLK(%dkHz): SCLK(%dkHz) MODE(%d) DDR(%d) DIV(%d) DS(%d) RS(%d)
+  4f0be %s: reload efuse fail
+  4f139 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/mt6360_pmic.c
+  4f54d VUFS12
+  4f7c0 OPPO_CUSTOM_PARTITION
+  4f7d6 [%s] can't find boot device(%d)
+  4f804 [%s] oppo_custom partition not found
+  4f912 [OppoOdmPartLoadPartInf] can't find boot device(%d)
+  4f94c [OppoOdmPartLoadPartInf] odm partition not found
+  4f97f [OppoOdmPartLoadPartInf] bdev(%d) read error (%s)
+  4f9b3 [OppoOdmPartLoadPartInf] read from bdev(%d) with error magic number 0x%x
+  4f9fe [%s] Ocdt can't find boot device(%d)
+  4fa2a [%s] ocdt partition not found
+  4fa71 [%s] EngCdt can't find boot device(%d)
+  4faaa [%s] cdt_engineering partition not found
+  4fb8c [%s] partition hdr (0)
+  4fbb3 [%s] partition name = %s
+  4fbcd [%s] img_auth_required = %x
+  4fc04 [%s] cert chain vfy fail...
+  4fc21 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/core/partition.c
+  4fcea [%s] part: %s img: %s cert vfy(%d ms)
+  4fd29 [%s] load "%s" from 0x%llx (dev) to 0x%x (mem) [%s]
+  4fd5e [%s] load speed: %dKB/s, %d bytes, %dms
+  4fdf2 is_aging_flavor_load
+  4fe09 is_slt_flavor_load
+  4fe1c is_cpu_margin_flavor_load
+  4fe8c [platform_vusb_on] VUSB33 is on
+  4fead [platform_vusb_on] Failed to turn on VUSB33!
+  4fedb BOOT_REASON: %d
+  4feec BOOT_MODE: %d
+  500c0 tee start: 0x%llx
+  500d3 tee size: 0x%llx
+  500f4 BOOT_TIME: %d
+  501d8 boot_voltage: 0x%x
+  5024e is abnormal boot: %d
+  502ef %s emergency download mode(timeout: %ds).
+  50321 %s boot type error!!!
+  503c7 PMIFCLKMGR
+  5047b Boot dev init
+  50489 %s Init Boot Device: %s(%d)
+  504a6 Long Pressed Reboot
+  504f4 PL delay for Long Press Reboot
+  50572 [proinfo] can't find boot device(%d)
+  505fc [proinfo] blkdev_read failed
+  506af [oppo] download_status = %d
+  506cc [oppo platform] cdt nVersion:%d nProject:%d nDtsi:%d nAudio:%d, newcdt:%d download:0x%x, Feature0-9:%d %d %d %d %d %d %d %d %d %d, eng_version:%d confidential:%d
+  50770 %s boot_tag size = 0x%x
+  5078a %s boot_tag oversize!
+  507a1 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/platform.c
+  50851 %s boot to LK by ATAG reason=%d addr=0x%x
+  508e7 pl-boottag
+  508f2 pl_boottag_res:0x%x, should:0x%x, assert!
+  50990 Boot Argu
+  509a1 %s: srclken_rc_init fail
+  509bb srclken_rc
+  509c6 %s: clk_buf_init fail
+  509dd clk_buf_init
+  50a23 %s RTC boot!
+  50a31 check Boot status-RTC
+  50a86 %s pmic: 2sec reboot!
+  50ac6 check Boot status-PMIC
+  50add %s 2sec reboot!
+  50aee check Boot status-rtc_2sec_reboot_check
+  50b16 %s WDT normal boot!
+  50b2b %s WDT reboot bypass power key!
+  50b4c check Boot status-WDT
+  50b62 %s Power key boot!
+  50b76 check Boot status-PWR key
+  50b90 %s USB/charger boot!
+  50ba6 check Boot status-usb_accessory_in
+  50bc9 %s Unknown boot!
+  50bdb check Boot status
+  50bff Enable PMIC Kpd clk
+  51061 [PMIC]TOP_CLK_TRIM[0x%x]=0x%x
+  511a8 [PMIC]Preloader Start
+  5120b VUFS12=%d
+  513a7 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/pmic_initial_setting.c
+  523b6 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/drivers/pmic_wrap_init.c
+  526ab %s preloader last status: 
+  526dc %s detect abnormal boot wdt_status:0x%x 
+  52737 %s op detect abnormal boot wdt_status:0x%x 
+  52938 Can't find boot device(%d)
+  52d49 [RTC]do not support fg_set_2sec_reboot()
+  52d72 [RTC]rtc_2sec_reboot_check 0x%x, %s 2sec reboot, type 0x%x
+  52dae [RTC]rtc 2sec reboot is not enabled
+  52f7f [RTC]RTC 32K mode setting wrong. Enter first boot/recovery. 
+  52fd5 [%s] can't find boot device(%d)
+  52ff6 [%s] seccfg load fail
+  53026 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/security/sec.c
+  53171 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/security/auth/sec_auth.c
+  5322c [%s] Error: Can't get partition data
+  53258 [%s] Error: Can't find boot device(%d)
+  532ed [SEC_POLICY] sboot_state = 0x%x
+  53391 preloader
+  533e1 boot
+  533ed tee1
+  533f2 tee2
+  534f5 [%s] Force brom download recovery success
+  539d9 SRCLKEN_RC_CFG:0x%x
+  53b1f preloader is_new_cdt start
+  53b3b preloader get new cdt success
+  53b5a preloader get old cdt success
+  53b79 preloader ERROR get cdt fail %d times
+  53ba0 init_project_version_oldcdt OppoCustPartLoadPartInf fail rc = %d
+  53be2 download over
+  53bf0 [oppo] download over: %s
+  53c0a [oppo] download fail: %s
+  53d21 preloader use newcdt g_project nVersion:%d nProject: %d nDtsi: %d nAudio: %d Feature0-9: %d %d %d %d %d %d %d %d %d %d
+  53d99 init_eng_version_newcdt Oppo_Engcdt_CustPartLoadPartInf fail rc = %d
+  53f8f init_eng_version_oldcdt OppoOdmPartLoadPartInf fail rc = %d
+  542de use MTK meta usb preloader
+  543db atf-reserved
+  543e8 atf_dram_res:0x%x, should:0x%x, assert!
+  54411 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/mt6853/src/security/trustzone/tz_init.c
+  544ca atf-ramdump-reserved
+  544df atf-log-reserved
+  544f0 %s Fail to allocate atf log buffer: 0x%x, 0x%x
+  546c1 /work/jenkins/workspace/deploy_system_vendor_image_release/215719/code/source/vendor/mediatek/proprietary/bootable/bootloader/preloader/platform/common/trustzone/tz_tags.c
+  5476d tee-secmem
+  54987 flash_dev_cfg.emmc_rel_wr_sec_c
+  549a7 flash_dev_cfg.emmc_setkey_flag
+  549f7 %s teearg.magic: 0x%x
+  54a19 %s teearg.length: 0x%x
+  54a31 %s teearg.dRamBase: 0x%x
+  54a4b %s teearg.dRamSize: 0x%x
+  54a65 %s teearg.secDRamBase: 0x%x
+  54a82 %s teearg.secDRamSize: 0x%x
+  54a9f %s teearg.secIRamBase: 0x%x
+  54abc %s teearg.secIRamSize: 0x%x
+  54ad9 %s teearg.total_number_spi: %d
+  54af9 %s teearg.ssiq_number: %d
+  54b14 %s align_tee_addr: 0x%llx, limit_addr: 0x%llx
+  54b43 tee-reserved
+  54b50 %s reserved_tee_addr: 0x%x, reserved_size: 0x%x
+  54b9f [UFS] ufshcd_get_free_tag fail
+  54bbf [UFS] err: attr-id 0x%x val 0x%x error code %d (peer %d)

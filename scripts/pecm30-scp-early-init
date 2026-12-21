@@ -1,0 +1,226 @@
+#!/bin/sh
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mkdir -p /dev /proc /sys /run /newroot
+mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev 2>/dev/null || true
+[ -c /dev/console ] || /bin/busybox mknod -m 600 /dev/console c 5 1
+exec </dev/console >/dev/console 2>&1
+mount -t proc -o nosuid,nodev,noexec proc /proc 2>/dev/null || true
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys 2>/dev/null || true
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run 2>/dev/null || true
+mkdir -p /sys/kernel/config
+mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
+
+log()
+{
+	line="[scp-early-init] $*"
+	echo "$line"
+	echo "$line" >> /run/scp-early-init.log
+}
+
+root_label=linux
+scp_matrix=1
+early_acm=1
+md_test=0
+TEMP_ACM_SESSION=
+for argument in $(cat /proc/cmdline); do
+	case "$argument" in
+		root=PARTLABEL=*)
+			root_label=${argument#root=PARTLABEL=}
+			;;
+		pecm30.scp_matrix=0)
+			scp_matrix=0
+			;;
+		pecm30.early_acm=0)
+			early_acm=0
+			;;
+		pecm30.md_test=1)
+			md_test=1
+			;;
+	esac
+done
+
+device_serial()
+{
+	for node in /sys/firmware/devicetree/base/firmware/android/serialno \
+		/sys/firmware/devicetree/base/chosen/serialno \
+		/sys/firmware/devicetree/base/serial-number; do
+		[ -r "$node" ] || continue
+		serial_number=$(tr -d '\000' < "$node")
+		[ -z "$serial_number" ] || { echo "$serial_number"; return 0; }
+	done
+	for token in $(cat /proc/cmdline); do
+		case "$token" in
+			androidboot.serialno=*|oplusboot.serialno=*)
+				echo "${token#*=}"
+				return 0
+				;;
+		esac
+	done
+	return 1
+}
+
+setup_early_acm()
+{
+	serial_number=$(device_serial) || { log "USB serial unavailable"; return 1; }
+	case "$serial_number" in
+		''|*[!A-Za-z0-9_-]*) log "invalid USB serial"; return 1 ;;
+	esac
+	gadget=/sys/kernel/config/usb_gadget/pecm30_early
+	mkdir -p "$gadget" || return 1
+	printf '0x18d1\n' > "$gadget/idVendor" || return 1
+	printf '0x4ee7\n' > "$gadget/idProduct" || return 1
+	printf '0x0200\n' > "$gadget/bcdUSB" || return 1
+	mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409" || return 1
+	printf '%s\n' "$serial_number" > "$gadget/strings/0x409/serialnumber" || return 1
+	printf 'OPPO\n' > "$gadget/strings/0x409/manufacturer" || return 1
+	printf 'PECM30 early SCP diagnostics\n' > "$gadget/strings/0x409/product" || return 1
+	printf 'ACM only\n' > "$gadget/configs/c.1/strings/0x409/configuration" || return 1
+	mkdir -p "$gadget/functions/acm.usb0" || return 1
+	ln -s "$gadget/functions/acm.usb0" "$gadget/configs/c.1/acm.usb0" 2>/dev/null || true
+	for attempt in $(seq 1 30); do
+		for controller in /sys/class/udc/*; do
+			[ -e "$controller" ] || continue
+			if printf '%s\n' "${controller##*/}" > "$gadget/UDC"; then
+				log "early ACM bound to ${controller##*/}, serial=$serial_number"
+				return 0
+			fi
+		done
+		sleep 1
+	done
+	log "early ACM UDC unavailable"
+	return 1
+}
+
+find_root_partition()
+{
+	for uevent in /sys/class/block/*/uevent; do
+		[ -r "$uevent" ] || continue
+		devname=$(sed -n 's/^DEVNAME=//p' "$uevent")
+		partname=$(sed -n 's/^PARTNAME=//p' "$uevent")
+		[ -n "$devname" ] && [ "$partname" = "$root_label" ] || continue
+		[ -b "/dev/$devname" ] || continue
+		echo "/dev/$devname"
+		return 0
+	done
+	return 1
+}
+
+find_root_by_label()
+{
+	for device in /dev/sd*[0-9]* /dev/mmcblk*p* /dev/nvme*n*p*; do
+		[ -b "$device" ] || continue
+		if blkid "$device" 2>/dev/null | grep -Fq "LABEL=\"$root_label\""; then
+			echo "$device"
+			return 0
+		fi
+	done
+	return 1
+}
+
+rescue_shell()
+{
+	log "starting initramfs rescue shell on console and ttyGS0"
+	if [ -z "$TEMP_ACM_SESSION" ] || ! pgrep -s "$TEMP_ACM_SESSION" >/dev/null 2>&1; then
+		setsid getty -L -n -l /bin/sh 115200 ttyGS0 vt100 &
+		TEMP_ACM_SESSION=$!
+	fi
+	exec /bin/sh
+}
+
+stop_temporary_acm_shell()
+{
+	[ -n "$TEMP_ACM_SESSION" ] || return 0
+	pkill -TERM -s "$TEMP_ACM_SESSION" 2>/dev/null || true
+	sleep 1
+	early_gadget=/sys/kernel/config/usb_gadget/pecm30_early
+	if [ -w "$early_gadget/UDC" ]; then
+		printf '\n' > "$early_gadget/UDC" 2>/dev/null || true
+		log "unbound early ACM gadget so systemd can claim the UDC"
+	fi
+}
+
+if [ "$early_acm" = 1 ]; then
+	if setup_early_acm; then
+		setsid getty -L -n -l /bin/sh 115200 ttyGS0 vt100 &
+		TEMP_ACM_SESSION=$!
+		log "temporary ACM shell session=$TEMP_ACM_SESSION"
+	else
+		log "early ACM unavailable; continuing without it"
+	fi
+	sleep 3
+else
+	log "early ACM disabled by kernel command line"
+fi
+
+if [ "$scp_matrix" = 1 ]; then
+	log "starting SCP cold-start matrix before switch_root"
+	LOG=/run/scp-early.log PERSIST=/run/scp-early-final.log \
+		/bin/sh /lib/firmware/scp-early-matrix.sh
+	if grep -q "SCP-MATRIX-OK" /run/scp-early-final.log; then
+		log "SCP matrix reported a ready pin"
+	else
+		log "SCP matrix finished without a ready pin"
+	fi
+else
+	log "SCP matrix disabled by kernel command line"
+fi
+
+if [ "$md_test" = 1 ]; then
+	log "starting early md1rom/HS1/HS2 test before switch_root"
+	LOG=/run/md-early.log /bin/sh /lib/firmware/pecm30-md-early.sh || 		log "early md test script failed"
+else
+	log "early md test disabled by kernel command line"
+fi
+
+log "waiting for root partition PARTLABEL=$root_label"
+root_dev=
+attempt=0
+while [ "$attempt" -lt 120 ]; do
+	root_dev=$(find_root_partition) && break
+	if [ "$attempt" -ge 15 ] && [ $((attempt % 15)) -eq 0 ]; then
+		root_dev=$(find_root_by_label) && break
+	fi
+	if [ $((attempt % 10)) -eq 0 ]; then
+		log "root partition not present yet (attempt $attempt)"
+	fi
+	attempt=$((attempt + 1))
+	sleep 1
+done
+if [ -z "$root_dev" ]; then
+	log "root partition timeout"
+	rescue_shell
+fi
+
+log "mounting $root_dev on /newroot"
+attempt=0
+while ! mount -t ext4 -o rw "$root_dev" /newroot; do
+	attempt=$((attempt + 1))
+	if [ "$attempt" -ge 30 ]; then
+		log "root mount failed"
+		rescue_shell
+	fi
+	sleep 1
+done
+
+mkdir -p /newroot/var/log
+cp -f /run/scp-early-final.log /newroot/var/log/scp-early-last.log
+cp -f /run/scp-early-init.log /newroot/var/log/scp-early-init.log
+cp -f /run/md-early.log /newroot/var/log/md-early-last.log 2>/dev/null || true
+cp -f /run/md-early-dmesg.log /newroot/var/log/md-early-dmesg.log 2>/dev/null || true
+dmesg > /newroot/var/log/scp-early-dmesg.log
+sync
+log "persisted SCP early logs to $root_dev:/var/log"
+
+stop_temporary_acm_shell
+log "stopped temporary ACM shell; systemd will provide ttyGS0 debug shell"
+
+mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run
+mount -o move /proc /newroot/proc 2>/dev/null || log "failed to move /proc"
+mount -o move /sys /newroot/sys 2>/dev/null || log "failed to move /sys"
+mount -o move /dev /newroot/dev 2>/dev/null || log "failed to move /dev"
+mount -o move /run /newroot/run 2>/dev/null || log "failed to move /run"
+
+log "switching to $root_dev:/sbin/init"
+exec switch_root /newroot /sbin/init

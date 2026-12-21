@@ -1,0 +1,17 @@
+  86fc8 [%s] Android Boot IMG Hdr - Kernel Address : 0x%08X
+  8726c [%s] Android Recovery IMG Hdr - Kernel Address : 0x%08X
+  87788 [%s] Android IMG Hdr - Kernel Address   : 0x%08X
+  af3b8 boot_linux_fdt
+  af6c8 Warning! dtb_kernel_addr (0x%x) is not taken from mb (0x%x)
+  af708 Warning! kernel_addr (0x%x) is not taken from mb (0x%x)
+  af744 Warning! ramdisk_addr (0x%x) is not taken from mb (0x%x)
+  b0b98 booting linux @ %p, ramdisk @ %p (%d)
+  b27e0 [FASTBOOT] Please specify the storage page-size in the boot header!
+  b28b0 invalid kernel address: not lie in memory
+  b28dc invalid kernel address: overlap with lk
+  b2904 invalid kernel address: overlap with the download image
+  b293c invalid ramdisk address: not lie in memory
+  b2968 invalid ramdisk address: overlap with lk
+  b2994 invalid ramdisk address: overlap with the download image
+  b2a08 Kernel Address: 0x%8X
+  b2a20 Ramdisk Address: 0x%8X

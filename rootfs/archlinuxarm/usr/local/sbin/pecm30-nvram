@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+mkdir -p /usr/lib/firmware/mediatek/mt6853
+
+# Extract Bluetooth BD_ADDR (offset 104, 6 bytes) from proinfo if missing or empty
+bt_firmware=/usr/lib/firmware/mediatek/mt6853/BT_Addr
+if [[ ! -s "$bt_firmware" ]]; then
+    proinfo=$(blkid -t PARTLABEL=proinfo -o device 2>/dev/null || true)
+    if [[ -b "$proinfo" ]]; then
+        dd if="$proinfo" of="$bt_firmware" bs=1 skip=104 count=6 2>/dev/null
+        chmod 0644 "$bt_firmware"
+        echo "loaded factory Bluetooth address from $proinfo"
+    fi
+fi
+
+# Extract WiFi NVRAM calibration table if missing or empty
+wifi_firmware=/usr/lib/firmware/mediatek/mt6853/WIFI
+if [[ ! -s "$wifi_firmware" ]]; then
+    partition=$(blkid -t PARTLABEL=nvdata -o device 2>/dev/null || true)
+    if [[ -b "$partition" ]]; then
+        mount_dir=/run/pecm30-nvdata
+        mkdir -p "$mount_dir"
+        mount -t ext4 -o ro,noload "$partition" "$mount_dir"
+        if [[ -s "$mount_dir/APCFG/APRDEB/WIFI" ]]; then
+            install -D -m 0600 "$mount_dir/APCFG/APRDEB/WIFI" "$wifi_firmware"
+            echo "loaded factory Wi-Fi calibration from $partition"
+        fi
+        umount "$mount_dir" 2>/dev/null || true
+    fi
+fi

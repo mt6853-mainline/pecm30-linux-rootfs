@@ -1,0 +1,15 @@
+#!/system/bin/sh
+
+for address in \
+	0x10001088 0x1000108c 0x10001094 \
+	0x100010a4 0x100010ac 0x100010c0 0x100010c8 \
+	0x10001f0c 0x10006016c 0x10006300 \
+	0x10209000 0x10209004 0x10209008 0x1020900c 0x10209010 0x10209014 \
+	0x1020a000 0x1020a010 \
+	0x10000000 0x10000010 0x100000e0
+do
+	printf '%s ' "$address"
+	devmem "$address" 32
+done
+
+dmesg | grep -E 'ccci|CCIF|md1 srcclkena|md_cd_topclkgen' | tail -120

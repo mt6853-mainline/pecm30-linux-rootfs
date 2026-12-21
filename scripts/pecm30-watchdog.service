@@ -1,0 +1,14 @@
+[Unit]
+Description=PECM30 bootloader watchdog disarm
+After=dev-watchdog.device
+Before=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pecm30-watchdog
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

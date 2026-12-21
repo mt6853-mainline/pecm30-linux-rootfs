@@ -1,0 +1,18 @@
+[Unit]
+Description=PECM30 automatic IMS registration (single attempt per boot)
+Requires=pecm30-radio-ready.service
+After=pecm30-radio-ready.service ModemManager.service pecm30-gsm-mux.service
+ConditionKernelCommandLine=pecm30.radio=1
+RequiresMountsFor=/var/lib/pecm30-ims-boot-tools
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/usr/sbin LC_ALL=C /var/lib/pecm30-ims-boot-tools/pecm30-ims-boot-register.py
+TimeoutStartSec=900
+Restart=no
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
