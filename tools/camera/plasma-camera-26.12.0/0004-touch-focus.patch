@@ -1,0 +1,271 @@
+--- a/src/contents/ui/camera/CameraPage.qml
++++ b/src/contents/ui/camera/CameraPage.qml
+@@ -112,6 +112,8 @@
+         camera: root.camera
+         captureSession: root.captureSession
+         bottomMargin: controlContainer.height
++        topMargin: cameraExtraControls.height
++        touchFocusEnabled: root.captureMode === CameraPage.CaptureMode.Photo && !root.captureController.captureTimerRunning
+ 
+         // Header controls
+         CameraExtraControls {
+--- a/src/contents/ui/camera/Viewfinder.qml
++++ b/src/contents/ui/camera/Viewfinder.qml
+@@ -18,6 +18,8 @@
+     required property PlasmaCamera camera
+     required property PlasmaCameraManager captureSession
+     property real bottomMargin: 0
++    property real topMargin: 0
++    property bool touchFocusEnabled: false
+ 
+     property alias videoSink: viewfinder.videoSink
+ 
+@@ -35,6 +37,58 @@
+         visible: root.camera.available && GraphicsInfo.api !== GraphicsInfo.Software
+         width: parent.width
+         height: parent.height
++
++        TapHandler {
++            enabled: viewfinder.visible && root.touchFocusEnabled && !root.camera.busy
++            onTapped: (eventPoint) => focusBox.select(eventPoint.position, false)
++            onLongPressed: focusBox.select(point.position, true)
++        }
++
++        Rectangle {
++            id: focusBox
++            property int serial: 0
++            visible: hideTimer.running
++            color: "transparent"
++            border.width: 2
++            radius: 6
++            width: viewfinder.contentRect.width / 5
++            height: viewfinder.contentRect.height / 5
++
++            function select(position, automatic) {
++                const area = viewfinder.contentRect;
++                if (area.width <= 0 || area.height <= 0 || position.y < root.topMargin || position.y >= root.height - root.bottomMargin
++                    || position.x < area.x || position.x >= area.x + area.width || position.y < area.y || position.y >= area.y + area.height)
++                    return;
++
++                const normalized = Qt.point((position.x - area.x) / area.width, (position.y - area.y) / area.height);
++                serial = root.camera.focusAt(normalized, automatic);
++                if (!serial)
++                    return;
++
++                x = Math.max(area.x, Math.min(area.x + area.width - width, position.x - width / 2));
++                y = Math.max(area.y, Math.min(area.y + area.height - height, position.y - height / 2));
++                border.color = "#ffca44";
++                hideTimer.interval = 3500;
++                if (automatic)
++                    hideTimer.stop();
++                else
++                    hideTimer.restart();
++            }
++
++            Timer { id: hideTimer }
++            Connections {
++                target: root.camera
++                function onCameraDeviceChanged() { hideTimer.stop(); }
++                function onAvailableChanged() { hideTimer.stop(); }
++                function onFocusFinished(serial, focused) {
++                    if (!hideTimer.running || serial !== focusBox.serial)
++                        return;
++                    focusBox.border.color = focused ? "#55e17b" : "#ff6464";
++                    hideTimer.interval = 900;
++                    hideTimer.restart();
++                }
++            }
++        }
+     }
+ 
+     Loader {
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -144,6 +144,7 @@
+ 
+     // Focus
+     QSize afWindow() const;
++    Q_INVOKABLE int focusAt(QPointF point, bool automatic);
+ 
+     // Brightness
+     int iso() const;
+@@ -185,6 +186,7 @@
+ 
+     // Focus
+     void afWindowChanged(const QSize &newAfWindow);
++    void focusFinished(int serial, bool focused);
+ 
+     // Settings
+     void settingsChanged(const Settings &settings);
+@@ -280,6 +282,7 @@
+ 
+     // Whether the camera output should be mirrored
+     bool m_mirrorOutput = false;
++    int m_focusSerial = 0;
+ 
+     Settings m_settings;
+ 
+--- a/src/plasmacamera.cpp
++++ b/src/plasmacamera.cpp
+@@ -54,6 +54,7 @@
+ 
+     // resend frames that we received from the camera worker
+     connect(m_cameraWorker, &Worker::viewFinderFrame, this, &PlasmaCamera::viewFinderFrame);
++    connect(m_cameraWorker, &Worker::focusFinished, this, &PlasmaCamera::focusFinished);
+     connect(m_cameraWorker, &Worker::stillCaptureFrames, this, &PlasmaCamera::stillCaptureFrames);
+     connect(m_cameraWorker, &Worker::stillCaptureFrames, this, [this]() {
+         // Finished taking image
+@@ -187,6 +188,44 @@
+     return true;
+ }
+ 
++int PlasmaCamera::focusAt(QPointF point, bool automatic)
++{
++    if (!isAvailable() || busy() || !m_camera || !QRectF(0, 0, 1, 1).contains(point))
++        return 0;
++
++    const auto &controls = m_camera->controls();
++    const auto crop = m_camera->properties().get(libcamera::properties::ScalerCropMaximum);
++    if (!controls.count(&libcamera::controls::AfWindows) || !controls.count(&libcamera::controls::AfMetering)
++        || !crop || crop->width < 5 || crop->height < 5)
++        return 0;
++
++    libcamera::Rectangle window;
++    if (!automatic) {
++        if (m_mirrorOutput)
++            point.setX(1 - point.x());
++        switch (m_softwareRotationDegrees) {
++        case 90:
++            point = {point.y(), 1 - point.x()};
++            break;
++        case 180:
++            point = {1 - point.x(), 1 - point.y()};
++            break;
++        case 270:
++            point = {1 - point.y(), point.x()};
++            break;
++        }
++
++        const libcamera::Point center{crop->x + qRound(point.x() * crop->width), crop->y + qRound(point.y() * crop->height)};
++        const libcamera::Size size{crop->width / 5, crop->height / 5};
++        window = size.centeredTo(center).enclosedIn(*crop);
++    }
++    const int serial = ++m_focusSerial;
++    QMetaObject::invokeMethod(m_cameraWorker, [worker = m_cameraWorker, window, serial] {
++        worker->setFocusWindow(window, serial);
++    }, Qt::QueuedConnection);
++    return serial;
++}
++
+ QSize PlasmaCamera::afWindow() const
+ {
+     return m_settings.getAfWindow();
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -15,6 +15,7 @@
+ #include <QVideoFrame>
+ 
+ #include <memory>
++#include <optional>
+ #include <libcamera/libcamera.h>
+ #include <libcamera/framebuffer.h>
+ 
+@@ -33,6 +34,7 @@
+ public:
+ 	explicit Worker();
+ 	~Worker() override;
++    void setFocusWindow(const libcamera::Rectangle &window, int serial);
+ 
+ Q_SIGNALS:
+ 	void ready();
+@@ -53,6 +55,7 @@
+     //		- it looks like slots with queued connection might work really nicely?
+     void viewFinderFrame(const QVideoFrame &frame);
+     void stillCaptureFrames(const QList<QVideoFrame> &frames);
++    void focusFinished(int serial, bool focused);
+ 
+ public Q_SLOTS:
+     // Camera
+@@ -148,6 +151,9 @@
+     QList<QVideoFrame> m_stillCaptureFrames;
+     QElapsedTimer m_captureTimer;
+     QElapsedTimer m_lastScan;
++    std::optional<libcamera::Rectangle> m_pendingFocus;
++    libcamera::Request *m_focusRequest = nullptr;
++    int m_focusSerial = 0;
+ 
+     libcamera::Stream *m_stream{};
+     libcamera::FrameBufferAllocator *m_allocator{};
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -87,6 +87,14 @@
+     }
+ }
+ 
++void Worker::setFocusWindow(const libcamera::Rectangle &window, int serial)
++{
++    if (m_mode != CaptureMode::ViewFinder)
++        return;
++    m_pendingFocus = window;
++    m_focusSerial = serial;
++}
++
+ void Worker::capture()
+ {
+     m_stillCaptureFrames.clear();
+@@ -171,9 +179,21 @@
+ 
+     // Load our settings onto the camera request's controls
+     m_settings.set(request->controls());
++    if (m_pendingFocus) {
++        using namespace libcamera::controls;
++        request->controls().set(AfMetering, m_pendingFocus->isNull() ? AfMeteringAuto : AfMeteringWindows);
++        request->controls().set(AfWindows, {*m_pendingFocus});
++    }
+ 
+     // Queue request in camera for frame
+-    m_camera->queueRequest(request);
++    if (int ret = m_camera->queueRequest(request); ret < 0) {
++        setError(ret);
++        return;
++    }
++    if (m_pendingFocus) {
++        m_focusRequest = request;
++        m_pendingFocus.reset();
++    }
+ }
+ 
+ void Worker::requestComplete(libcamera::Request *request)
+@@ -298,6 +318,9 @@
+         request = m_doneQueue.dequeue();
+     }
+ 
++    if (request == m_focusRequest)
++        m_focusRequest = nullptr;
++
+     if (!request->buffers().count(m_stream)) {
+         // Return request to the free queue for new requests
+         const QMutexLocker lock(&m_freeMutex);
+@@ -306,6 +329,12 @@
+     }
+ 
+     afState = request->metadata().get(libcamera::controls::AfState).value_or(-1);
++    if (m_pendingFocus || m_focusRequest) {
++        afState = libcamera::controls::AfStateScanning;
++    } else if (m_focusSerial && (afState == libcamera::controls::AfStateFocused || afState == libcamera::controls::AfStateFailed)) {
++        Q_EMIT focusFinished(m_focusSerial, afState == libcamera::controls::AfStateFocused);
++        m_focusSerial = 0;
++    }
+     libcamera::FrameBuffer *buffer = request->buffers().at(m_stream);
+     Image *image = m_mappedBuffers[buffer].get();
+ 
+@@ -377,6 +406,9 @@
+     m_framePollTimer->stop();
+     m_stillCaptureFrames.clear();
+     m_lastScan.invalidate();
++    m_pendingFocus.reset();
++    m_focusRequest = nullptr;
++    m_focusSerial = 0;
+ 
+     if (m_camera) {
+         // All pending requests are cancelled
