@@ -1,0 +1,377 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -17,13 +17,14 @@
+     resources.qrc
+ )
+ 
+-find_package(Qt6 REQUIRED COMPONENTS Multimedia)
++find_package(Qt6 REQUIRED COMPONENTS Concurrent Multimedia)
+ 
+ add_executable(plasma-camera ${plasma-camera_SRCS})
+ target_compile_options(plasma-camera PUBLIC -fexceptions)
+ target_link_libraries(
+         plasma-camera
+         Qt::Core
++        Qt6::Concurrent
+         Qt::Qml
+         Qt::Quick
+         Qt::Svg
+@@ -35,7 +36,9 @@
+         LibExiv2::LibExiv2
+ )
+ 
+-find_package(PkgConfig)
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg>=3.0)
++target_link_libraries(plasma-camera PkgConfig::TURBOJPEG)
+ pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
+ include_directories(${CMAKE_SOURCE_DIR} ${LIBCAMERA_INCLUDE_DIRS})
+ 
+--- a/src/contents/ui/camera/CameraPage.qml
++++ b/src/contents/ui/camera/CameraPage.qml
+@@ -88,6 +88,7 @@
+             onTriggered: root.captureController.requestCapture()
+ 
+             enabled: !camera.busy
++                && (root.captureMode !== CameraPage.CaptureMode.Photo || root.captureSession.readyForCapture)
+                 && !root.captureController.captureTimerRunning
+                 && !root.captureSession.isSavingVideo
+         },
+--- a/src/contents/ui/camera/PreviewArea.qml
++++ b/src/contents/ui/camera/PreviewArea.qml
+@@ -76,6 +76,8 @@
+ 
+     Image {
+         id: imagePreview
++        asynchronous: true
++        sourceSize: Qt.size(256, 256)
+         fillMode: Image.PreserveAspectCrop
+         anchors.fill: parent
+         source: preview.imageUrl
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -200,31 +200,16 @@
+         return;
+     }
+ 
+-    // Implement photo capture
+-    if (m_mode == CaptureMode::StillImage) {
+-        const QMutexLocker lock(&m_stillCaptureFramesMutex);
+-
+-        if (m_stillCaptureFrames.length() >= 5) {
+-            return;
+-        }
+-
+-        // Add image to frames used for shot
+-        const QImage still = m_previewFormat.isValid() ? frame.toImage() : m_image.copy();
+-        if (still.isNull()) {
+-            setMode(CaptureMode::ViewFinder);
+-            setError(QStringLiteral("Could not convert the captured frame"));
+-            return;
+-        }
+-        m_stillCaptureFrames.enqueue(still);
++    Q_EMIT viewFinderFrame(frame);
+ 
+-        // Once we reach 5 frames, emit the photo
++    if (m_mode == CaptureMode::StillImage) {
++        m_stillCaptureFrames.append(m_previewFormat.isValid() ? frame : QVideoFrame(m_image.copy().convertToFormat(QImage::Format_RGBX8888)));
+         if (m_stillCaptureFrames.length() == 5) {
+             setMode(CaptureMode::ViewFinder);
+             Q_EMIT stillCaptureFrames(m_stillCaptureFrames);
++            m_stillCaptureFrames.clear();
+         }
+     }
+-
+-    Q_EMIT viewFinderFrame(frame);
+ }
+ 
+ QVideoFrame Worker::copyYuv420(const Image &image) const
+@@ -374,6 +359,7 @@
+ {
+     qDebug() << "stop view finder";
+     m_framePollTimer->stop();
++    m_stillCaptureFrames.clear();
+ 
+     if (m_camera) {
+         // All pending requests are cancelled
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -51,7 +51,7 @@
+     //		- might not work properly for QQueue unless copy constructor is done recursively
+     //		- it looks like slots with queued connection might work really nicely?
+     void viewFinderFrame(const QVideoFrame &frame);
+-    void stillCaptureFrames(const QQueue<QImage> &frames); // connect to this to get captures
++    void stillCaptureFrames(const QList<QVideoFrame> &frames);
+ 
+ public Q_SLOTS:
+     // Camera
+@@ -144,8 +144,7 @@
+     libcamera::PixelFormat m_format;
+ 
+     // Queue of images for capturing a photo
+-    QMutex m_stillCaptureFramesMutex;
+-    QQueue<QImage> m_stillCaptureFrames;
++    QList<QVideoFrame> m_stillCaptureFrames;
+ 
+     libcamera::Stream *m_stream{};
+     libcamera::FrameBufferAllocator *m_allocator{};
+--- a/src/plasmacamera.cpp
++++ b/src/plasmacamera.cpp
+@@ -274,7 +274,7 @@
+             return;
+         }
+ 
+-        startCamera();
++        startCameraInternal();
+ 
+     } else {
+         // If we are currently not in Running, then wait until we setState to Running to stop the camera.
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -181,7 +181,7 @@
+      * for higher quality capture it requires restarting the camera which is simply too slow
+      */
+     void viewFinderFrame(const QVideoFrame &frame);
+-    void stillCaptureFrames(const QQueue<QImage> &frames); // connect to this to get captures
++    void stillCaptureFrames(const QList<QVideoFrame> &frames);
+ 
+     // Focus
+     void afWindowChanged(const QSize &newAfWindow);
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -2,7 +2,11 @@
+ // SPDX-FileCopyrightText: 2025 Devin Lin <devin@kde.org>
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <QFutureWatcher>
++#include <QSaveFile>
++#include <QScopeGuard>
+ #include <QSize>
++#include <QtConcurrentRun>
+ 
+ #include "camerasettings.h"
+ #include "plasmacamera/path.h"
+@@ -10,6 +14,7 @@
+ 
+ #include <exiv2/exiv2.hpp>
+ #include <memory>
++#include <turbojpeg.h>
+ 
+ PlasmaCameraManager::PlasmaCameraManager(QObject *parent)
+     : QObject(parent)
+@@ -58,7 +63,7 @@
+ 
+ bool PlasmaCameraManager::isReadyForCapture() const
+ {
+-    return m_readyForCapture;
++    return m_readyForCapture && !m_savingImage;
+ }
+ 
+ PlasmaCameraManager::FileFormat PlasmaCameraManager::fileFormat() const
+@@ -224,7 +229,7 @@
+ 
+     if (m_readyForCapture != ready) {
+         m_readyForCapture = ready;
+-        Q_EMIT readyForCaptureChanged(ready);
++        Q_EMIT readyForCaptureChanged(isReadyForCapture());
+     }
+ }
+ 
+@@ -546,41 +551,124 @@
+     Q_EMIT viewfinderFrameChanged();
+ }
+ 
+-void PlasmaCameraManager::processCaptureImage(const QQueue<QImage> &frames)
++static QVideoFrame averageCapture(QList<QVideoFrame> frames)
+ {
+-    QDateTime now = QDateTime::currentDateTime();
+-    if ( (m_filenamePattern==1) || (m_filenamePattern==2) ) {
+-        m_imageCaptureFileName = now.toString(QStringLiteral("yyyyMMddHHmmss"));
+-    }
+-    const QString fileName = PlasmaLibcameraUtils::generateFileName(
+-        m_imageCaptureFileName, QLatin1String("jpg"), m_filenamePattern, m_outputPath);
+-    QFile file(fileName);
++    if (frames.size() != 5)
++        return {};
+ 
+-    QImage image = frames.head();
+-
+-    // Flip image if requested
+-    if (m_plasmaCamera->mirrorOutput()) {
+-        image = image.mirrored(); // Deprecated, replace with image.flipped() once we are on Qt 6.9
++    const auto format = frames.constFirst().surfaceFormat();
++    const bool planar = format.pixelFormat() == QVideoFrameFormat::Format_YUV420P;
++    if (!planar && format.pixelFormat() != QVideoFrameFormat::Format_RGBX8888)
++        return {};
++
++    int mapped = 0;
++    const auto unmap = qScopeGuard([&] {
++        while (mapped)
++            frames[--mapped].unmap();
++    });
++    for (QVideoFrame &frame : frames) {
++        if (frame.pixelFormat() != format.pixelFormat() || frame.size() != format.frameSize() || !frame.map(QVideoFrame::ReadOnly))
++            return {};
++        ++mapped;
++    }
++
++    QVideoFrame averaged(format);
++    if (!averaged.map(QVideoFrame::WriteOnly))
++        return {};
++
++    for (int plane = 0; plane < averaged.planeCount(); ++plane) {
++        const int width = !planar ? averaged.width() * 4 : (plane ? averaged.width() / 2 : averaged.width());
++        const int height = plane ? averaged.height() / 2 : averaged.height();
++        for (int row = 0; row < height; ++row) {
++            auto *dest = averaged.bits(plane) + row * averaged.bytesPerLine(plane);
++            const auto line = [&](int index) {
++                const auto &frame = frames.at(index);
++                return frame.bits(plane) + row * frame.bytesPerLine(plane);
++            };
++            const auto *first = line(0);
++            const auto *second = line(1);
++            const auto *third = line(2);
++            const auto *fourth = line(3);
++            const auto *fifth = line(4);
++            for (int col = 0; col < width; ++col)
++                dest[col] = (first[col] + second[col] + third[col] + fourth[col] + fifth[col] + 2) / 5;
++        }
+     }
++    averaged.unmap();
++    return averaged;
++}
+ 
+-    // Do software rotation
+-    // From testing, most drivers don't seem to implement hardware orientation correctly (CameraConfiguration::orientation),
+-    // it either isn't supported or just crashes. So we will just use software rotation for best hardware compatibility.
+-    QTransform transform;
+-    transform.rotate(outputOrientationDegrees());
+-    image = image.transformed(transform);
++static bool saveCapture(QVideoFrame frame, QIODevice &file, bool mirror, int rotation)
++{
++    if (!frame.isValid())
++        return false;
+ 
+-    // TODO: set format and quality
+-    qDebug() << "saving image to " << fileName;
+-    const bool res = image.save(&file, "JPEG", 50);
+-    if (!res) {
+-        setError(0, ResourceError, QStringLiteral("Could not save to file: %1").arg(fileName));
++    const auto format = frame.surfaceFormat();
++    if (mirror || rotation || format.pixelFormat() != QVideoFrameFormat::Format_YUV420P
++        || format.colorSpace() != QVideoFrameFormat::ColorSpace_BT601 || format.colorRange() != QVideoFrameFormat::ColorRange_Full) {
++        QImage image = frame.toImage();
++        if (mirror)
++            image = image.flipped(Qt::Vertical);
++        if (rotation)
++            image = image.transformed(QTransform().rotate(rotation));
++        return image.save(&file, "JPEG", 85);
+     }
+ 
+-    // Write EXIF data
+-    writeExifData(fileName);
++    if (!frame.map(QVideoFrame::ReadOnly))
++        return false;
++    const auto unmap = qScopeGuard([&] { frame.unmap(); });
++    const std::unique_ptr<void, decltype(&tj3Destroy)> encoder(tj3Init(TJINIT_COMPRESS), tj3Destroy);
++    if (!encoder || tj3Set(encoder.get(), TJPARAM_QUALITY, 85) || tj3Set(encoder.get(), TJPARAM_SUBSAMP, TJSAMP_420))
++        return false;
+ 
+-    Q_EMIT imageSaved(m_imageCaptureNum, fileName);
++    const unsigned char *planes[] = {frame.bits(0), frame.bits(1), frame.bits(2)};
++    const int strides[] = {frame.bytesPerLine(0), frame.bytesPerLine(1), frame.bytesPerLine(2)};
++    unsigned char *jpeg = nullptr;
++    size_t length = 0;
++    const auto release = qScopeGuard([&] { tj3Free(jpeg); });
++    if (tj3CompressFromYUVPlanes8(encoder.get(), planes, frame.width(), strides, frame.height(), &jpeg, &length))
++        return false;
++    return length && file.write(reinterpret_cast<const char *>(jpeg), length) == static_cast<qint64>(length);
++}
++
++void PlasmaCameraManager::processCaptureImage(const QList<QVideoFrame> &frames)
++{
++    const auto now = QDateTime::currentDateTime();
++    const bool timestamped = m_filenamePattern == 1 || m_filenamePattern == 2;
++    if (timestamped)
++        m_imageCaptureFileName = now.toString(QStringLiteral("yyyyMMddHHmmss"));
++    QString fileName = PlasmaLibcameraUtils::generateFileName(
++        m_imageCaptureFileName, QLatin1String("jpg"), m_filenamePattern, m_outputPath);
++    if (timestamped && QFileInfo::exists(fileName)) {
++        const QString stem = fileName.chopped(4);
++        for (int suffix = 1; QFileInfo::exists(fileName); ++suffix)
++            fileName = QStringLiteral("%1_%2.jpg").arg(stem).arg(suffix);
++    }
++
++    const int captureId = m_imageCaptureNum;
++    const bool mirror = m_plasmaCamera->mirrorOutput();
++    const auto rotation = outputOrientationDegrees();
++    m_savingImage = true;
++    Q_EMIT readyForCaptureChanged(false);
++
++    auto *watcher = new QFutureWatcher<bool>(this);
++    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, captureId, fileName] {
++        const bool saved = watcher->result();
++        watcher->deleteLater();
++        m_savingImage = false;
++        Q_EMIT readyForCaptureChanged(isReadyForCapture());
++        if (saved)
++            Q_EMIT imageSaved(captureId, fileName);
++        else
++            setError(captureId, ResourceError, QStringLiteral("Could not save to file: %1").arg(fileName));
++    });
++    watcher->setFuture(QtConcurrent::run([frames, mirror, rotation, fileName, now] {
++        QSaveFile file(fileName);
++        if (!file.open(QIODevice::WriteOnly) || !saveCapture(averageCapture(frames), file, mirror, rotation) || !file.commit())
++            return false;
++        writeExifData(fileName, now);
++        return true;
++    }));
+ }
+ 
+ QString getExifOffsetFormat(int offsetSeconds)
+@@ -593,7 +681,7 @@
+     return QStringLiteral("%1%2:%3").arg(sign).arg(hours, 2, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0'));
+ }
+ 
+-void PlasmaCameraManager::writeExifData(const QString &fileName)
++void PlasmaCameraManager::writeExifData(const QString &fileName, const QDateTime &now)
+ {
+     try {
+         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(fileName.toStdString());
+@@ -606,8 +694,6 @@
+         Exiv2::ExifData &exifData = image->exifData();
+ 
+         // Write time and date related information
+-        QDateTime now = QDateTime::currentDateTime();
+-
+         std::string exifDateTime = now.toString(QStringLiteral("yyyy:MM:dd HH:mm:ss")).toStdString();
+         exifData["Exif.Image.DateTime"] = exifDateTime;
+         exifData["Exif.Photo.DateTimeOriginal"] = exifDateTime;
+--- a/src/plasmacameramanager.h
++++ b/src/plasmacameramanager.h
+@@ -221,7 +221,7 @@
+ 
+     // image processing
+     void processViewfinderFrame(QVideoFrame frame);
+-    void processCaptureImage(const QQueue<QImage> &frames);
++    void processCaptureImage(const QList<QVideoFrame> &frames);
+     void processVideoFrame();
+     void updateFromOrientationSensor();
+ 
+@@ -239,7 +239,7 @@
+     /*!
+      * Writes EXIF data based on the current camera state to the given fileName.
+      */
+-    void writeExifData(const QString &fileName);
++    static void writeExifData(const QString &fileName, const QDateTime &now);
+ 
+     void setAudioRecordingEnabledInternal(bool enabled);
+ 
+@@ -257,6 +257,7 @@
+ 
+     // preforming an image capture
+     bool m_readyForCapture = false;
++    bool m_savingImage = false;
+ 
+     // saving to file
+     FileFormat m_fileFormat;
