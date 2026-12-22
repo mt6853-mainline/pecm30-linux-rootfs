@@ -1,0 +1,21 @@
+frames:
+  - 0:
+      AfMetering: 1
+      AfWindows: [[932, 1441, 652, 368], [0, 0, 0, 0]]
+  - 55:
+      AfMetering: 1
+      AfWindows: [[3151, 1441, 652, 368], [0, 0, 0, 0]]
+  - 104:
+      AfMetering: 1
+      AfWindows: [[920, 1400, 600, 450], [0, 0, 0, 0]]
+  - 151:
+      AfMetering: 1
+      AfWindows: [[3200, 1400, 600, 450], [0, 0, 0, 0]]
+  - 202:
+      AfMetering: 1
+      AfWindows: [[920, 1400, 600, 450], [0, 0, 0, 0]]
+  - 253:
+      AfMetering: 1
+      AfWindows: [[3200, 1400, 600, 450], [0, 0, 0, 0]]
+  - 305:
+      AfMetering: 0

@@ -1,0 +1,93 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5_af.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -243,24 +243,29 @@
+ 		rescan_ |= changed;
+ 		if (rescan_ && pause_ != controls::AfPauseStatePaused) {
+ 			rescan_ = false;
+-			begin();
++			begin(scanning() || state_ == controls::AfStateFocused);
+ 		}
+ 		if (pause == controls::AfPauseDeferred)
+ 			pause_ = scanning() ? controls::AfPauseStatePausing : controls::AfPauseStatePaused;
+ 	}
+ 
+-	void begin()
++	void begin(bool reusePosition = false)
+ 	{
+ 		state_ = controls::AfStateScanning;
+ 		elapsed_ = 0;
+ 		verifying_ = false;
+-		fineCenter_ = 0;
++		fineStep_ = 0;
+ 		points_.clear();
+-		move(lastGood_);
++		move(lastGood_, reusePosition);
+ 	}
+ 
+-	void move(int position)
++	void move(int position, bool reusePosition = false)
+ 	{
++		first_ = -1;
++		if (reusePosition && position == position_) {
++			ready_ = std::max(ready_, utils::clock::now());
++			return;
++		}
+ 		if (lens_->setFocusPosition(position)) {
+ 			LOG(SimplePipeline, Warning) << "ISP5 AF lens write failed";
+ 			state_ = controls::AfStateFailed;
+@@ -268,7 +273,6 @@
+ 		}
+ 		position_ = position;
+ 		ready_ = utils::clock::now() + std::chrono::milliseconds(75);
+-		first_ = -1;
+ 	}
+ 
+ 	void finish(bool success)
+@@ -304,19 +308,23 @@
+ 				best = position;
+ 			worst = std::min(worst, value);
+ 		}
+-		if (!fineCenter_) {
++		if (!fineStep_) {
+ 			if (probe(best, 48))
+ 				return;
+ 			if (points_.at(best) < 4096 || points_.at(best) < 1.25 * worst) {
+ 				finish(false);
+ 				return;
+ 			}
+-			fineCenter_ = best;
++			auto lower = points_.find(best - 48);
++			auto upper = points_.find(best + 48);
++			fineStep_ = upper != points_.end() &&
++				    (lower == points_.end() || upper->second > lower->second)
++					    ? -16 : 16;
+ 		}
+-		if (probe(fineCenter_, 16))
++		if (probe(best, fineStep_))
+ 			return;
+ 		verifying_ = true;
+-		move(best);
++		move(best, true);
+ 	}
+ 
+ 	bool probe(int center, int step)
+@@ -350,7 +358,9 @@
+ 		if (scanning()) {
+ 			if (timestamp < ready_.time_since_epoch())
+ 				return;
+-			if (first_ < 0)
++			if (first_ < 0 && !verifying_ && score_ >= 65536)
++				sample(score_);
++			else if (first_ < 0)
+ 				first_ = score_;
+ 			else
+ 				sample((int64_t(first_) + score_) / 2);
+@@ -390,7 +400,7 @@
+ 	int pause_ = controls::AfPauseStateRunning;
+ 	int lastGood_ = 304;
+ 	int position_ = 0;
+-	int fineCenter_ = 0;
++	int fineStep_ = 0;
+ 	int first_ = -1;
+ 	int score_ = 0;
+ 	int reference_ = 0;
