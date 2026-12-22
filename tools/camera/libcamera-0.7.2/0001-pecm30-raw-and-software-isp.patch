@@ -1,0 +1,1478 @@
+--- a/include/libcamera/internal/bayer_format.h
++++ b/include/libcamera/internal/bayer_format.h
+@@ -36,6 +36,7 @@
+ 		IPU3 = 2,
+ 		PISP1 = 3,
+ 		PISP2 = 4,
++		FGBayer10 = 5,
+ 	};
+ 
+ 	constexpr BayerFormat()
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -95,14 +95,22 @@
+ 	void statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 12 bpp unpacked */
+ 	void statsBGGR12Line0(const uint8_t *src[], SwIspStats &stats);
++	/* Monochrome 8/10/12 bpp unpacked */
++	void statsMono8Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsMono10Line0(const uint8_t *src[], SwIspStats &stats);
++	void statsMono12Line0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 10 bpp packed */
+ 	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	/* Bayer 12 bpp packed */
+ 	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
+ 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
++	/* Bayer 10 bpp MediaTek ISP5 FG_BAYER10 packed */
++	void statsBGGR10FGLine0(const uint8_t *src[], SwIspStats &stats);
++	void statsGBRG10FGLine0(const uint8_t *src[], SwIspStats &stats);
+ 
+ 	void processBayerFrame2(MappedFrameBuffer &in);
++	void processMonoFrame(MappedFrameBuffer &in);
+ 
+ 	processFrameFn processFrame_;
+ 
+--- a/include/linux/drm_fourcc.h
++++ b/include/linux/drm_fourcc.h
+@@ -1856,6 +1856,10 @@
+  */
+ #define MIPI_FORMAT_MOD_CSI2_PACKED fourcc_mod_code(MIPI, 1)
+ 
++/* MediaTek ISP5 FG_BAYER10 (2 pixels in 3 samples, 8 pixels in 15 bytes). */
++#define DRM_FORMAT_FGBAYER10_RGGB fourcc_code('p', 'R', 'M', 'T')
++#define DRM_FORMAT_FGBAYER10_BGGR fourcc_code('p', 'B', 'M', 'T')
++
+ #define PISP_FORMAT_MOD_COMPRESS_MODE1 fourcc_mod_code(RPI, 1)
+ #define PISP_FORMAT_MOD_COMPRESS_MODE2 fourcc_mod_code(RPI, 2)
+ 
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -496,6 +496,32 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ar0521", CameraSensorHelperAr0521)
+ 
++class CameraSensorHelperGc02k0 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperGc02k0()
++	{
++		/* From datasheet: 0x40 at 10 bits. */
++		blackLevel_ = 4096;
++		/* Analogue gain: 64 = 1x, 512 = 8x. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 64 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("gc02k0", CameraSensorHelperGc02k0)
++
++class CameraSensorHelperGc02m1b : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperGc02m1b()
++	{
++		/* From datasheet: 0x40 at 10 bits. */
++		blackLevel_ = 4096;
++		/* Analogue gain: 64 = 1x, 1024 = 16x. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 64 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("gc02m1b", CameraSensorHelperGc02m1b)
++
+ class CameraSensorHelperGc05a2 : public CameraSensorHelper
+ {
+ public:
+@@ -617,6 +643,17 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx335", CameraSensorHelperImx335)
+ 
++class CameraSensorHelperImx355 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx355()
++	{
++		/* Analog gain = 1024/(1024 - ctrl->val) times. */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx355", CameraSensorHelperImx355)
++
+ class CameraSensorHelperImx415 : public CameraSensorHelper
+ {
+ public:
+@@ -687,6 +724,17 @@
+ 	}
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov08x40", CameraSensorHelperOv08x40)
++
++class CameraSensorHelperOv16a10 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv16a10()
++	{
++		/* Analogue gain: 0x100 = 1x, up to 0xf00 = 15x. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 256 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("ov16a10", CameraSensorHelperOv16a10)
+ 
+ class CameraSensorHelperOv2685 : public CameraSensorHelper
+ {
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -45,21 +45,25 @@
+  *
+  *   factor = 1.0 + kExpProportionalGain * error
+  *
+- * With kExpProportionalGain = 0.04:
+- *   - max error ~2.5 -> factor 1.10 (~10% step, same as before)
+- *   - error 1.0      -> factor 1.04 (~4% step)
+- *   - error 0.3      -> factor 1.012 (~1.2% step)
+- *
+- * This replaces the fixed 10% bang-bang step with a proportional correction
+- * that converges smoothly and avoids overshooting near the target.
+- */
+-static constexpr float kExpProportionalGain = 0.04;
++ * The AE statistics and sensor controls are delayed by several frames, so
++ * the correction must be fast enough to converge in well under a second
++ * from a cold start (the sensor default exposure is far below the value
++ * needed by an indoor scene) while still avoiding large overshoots near
++ * the target.
++ *
++ * With kExpProportionalGain = 0.20:
++ *   - max error ~2.5 -> factor 1.40 (clamped by kExpMaxStep)
++ *   - error 1.5      -> factor 1.30
++ *   - error 0.5      -> factor 1.10
++ *   - error 0.2      -> factor 1.04
++ */
++static constexpr float kExpProportionalGain = 0.20;
+ 
+ /*
+  * Maximum multiplicative step per frame, to bound the correction when the
+  * scene changes dramatically.
+  */
+-static constexpr float kExpMaxStep = 0.15;
++static constexpr float kExpMaxStep = 0.40;
+ 
+ Agc::Agc()
+ {
+--- a/src/libcamera/bayer_format.cpp
++++ b/src/libcamera/bayer_format.cpp
+@@ -65,6 +65,8 @@
+  * \brief Format uses PISP mode 1 compression
+  * \var BayerFormat::Packing::PISP2
+  * \brief Format uses PISP mode 2 compression
++ * \var BayerFormat::Packing::FGBayer10
++ * \brief Format uses MediaTek ISP5 FG_BAYER10 packing (8 pixels in 15 bytes)
+  */
+ 
+ namespace {
+@@ -114,6 +116,10 @@
+ 		{ formats::SRGGB10, V4L2PixelFormat(V4L2_PIX_FMT_SRGGB10) } },
+ 	{ { BayerFormat::BGGR, 10, BayerFormat::Packing::CSI2 },
+ 		{ formats::SBGGR10_CSI2P, V4L2PixelFormat(V4L2_PIX_FMT_SBGGR10P) } },
++	{ { BayerFormat::RGGB, 10, BayerFormat::Packing::FGBayer10 },
++		{ formats::SRGGB10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'R', 'M', 'T')) } },
++	{ { BayerFormat::BGGR, 10, BayerFormat::Packing::FGBayer10 },
++		{ formats::SBGGR10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')) } },
+ 	{ { BayerFormat::GBRG, 10, BayerFormat::Packing::CSI2 },
+ 		{ formats::SGBRG10_CSI2P, V4L2PixelFormat(V4L2_PIX_FMT_SGBRG10P) } },
+ 	{ { BayerFormat::GRBG, 10, BayerFormat::Packing::CSI2 },
+@@ -327,6 +333,8 @@
+ 		out << "-PISP1";
+ 	else if (f.packing == BayerFormat::Packing::PISP2)
+ 		out << "-PISP2";
++	else if (f.packing == BayerFormat::Packing::FGBayer10)
++		out << "-FGBAYER10";
+ 
+ 	return out;
+ }
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -169,6 +169,25 @@
+ 	alloc.fd_flags = O_CLOEXEC | O_RDWR;
+ 
+ 	ret = ::ioctl(providerHandle_.get(), DMA_HEAP_IOCTL_ALLOC, &alloc);
++	if (ret < 0 && type_ == DmaBufAllocatorFlag::CmaHeap) {
++		/*
++		 * The CMA heap can be fragmented or exhausted. Fall back to the
++		 * system heap, which is suitable for buffers that are only
++		 * accessed by the CPU.
++		 */
++		UniqueFD systemHeap(::open("/dev/dma_heap/system", O_RDWR | O_CLOEXEC, 0));
++
++		if (systemHeap.isValid()) {
++			LOG(DmaBufAllocator, Info)
++				<< "CMA dma-heap allocation failed for " << name
++				<< ", falling back to the system heap";
++
++			alloc = {};
++			alloc.len = size;
++			alloc.fd_flags = O_CLOEXEC | O_RDWR;
++			ret = ::ioctl(systemHeap.get(), DMA_HEAP_IOCTL_ALLOC, &alloc);
++		}
++	}
+ 	if (ret < 0) {
+ 		LOG(DmaBufAllocator, Error)
+ 			<< "dma-heap allocation failure for " << name;
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -180,7 +180,13 @@
+ 		drm_format = DRM_FORMAT_R8;
+ 		break;
+ 	case GL_RG:
+-		drm_format = DRM_FORMAT_RG88;
++		/*
++		 * Panfrost rejects DRM_FORMAT_RG88 dma-buf imports with
++		 * EGL_BAD_ALLOC but accepts DRM_FORMAT_GR88.  The shader sees
++		 * the same byte order in both cases (byte 0 in .r, byte 1
++		 * in .g), so use GR88 for two-byte-per-pixel raw Bayer input.
++		 */
++		drm_format = DRM_FORMAT_GR88;
+ 		break;
+ 	case GL_RGBA:
+ 		drm_format = DRM_FORMAT_ARGB8888;
+--- a/src/libcamera/formats.cpp
++++ b/src/libcamera/formats.cpp
+@@ -687,6 +687,26 @@
+ 		.packed = true,
+ 		.pixelsPerGroup = 4,
+ 		.planes = {{ { 5, 1 }, { 0, 0 }, { 0, 0 } }},
++	} },
++	{ formats::SRGGB10_FGBAYER10, {
++		.name = "SRGGB10_FGBAYER10",
++		.format = formats::SRGGB10_FGBAYER10,
++		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('p', 'R', 'M', 'T')), },
++		.bitsPerPixel = 15,
++		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
++		.packed = true,
++		.pixelsPerGroup = 8,
++		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
++	} },
++	{ formats::SBGGR10_FGBAYER10, {
++		.name = "SBGGR10_FGBAYER10",
++		.format = formats::SBGGR10_FGBAYER10,
++		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')), },
++		.bitsPerPixel = 15,
++		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
++		.packed = true,
++		.pixelsPerGroup = 8,
++		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
+ 	} },
+ 	{ formats::SBGGR12, {
+ 		.name = "SBGGR12",
+--- a/src/libcamera/formats.yaml
++++ b/src/libcamera/formats.yaml
+@@ -155,6 +155,11 @@
+       fourcc: DRM_FORMAT_SBGGR10
+       mod: MIPI_FORMAT_MOD_CSI2_PACKED
+ 
++  - SRGGB10_FGBAYER10:
++      fourcc: DRM_FORMAT_FGBAYER10_RGGB
++  - SBGGR10_FGBAYER10:
++      fourcc: DRM_FORMAT_FGBAYER10_BGGR
++
+   - SRGGB12_CSI2P:
+       fourcc: DRM_FORMAT_SRGGB12
+       mod: MIPI_FORMAT_MOD_CSI2_PACKED
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -261,6 +261,8 @@
+ 	{ "intel-ipu6", {}, true },
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
++	{ "mtk-camsv", {}, true },
++	{ "mtk-isp5", {}, true },
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
+@@ -269,8 +271,16 @@
+ 
+ bool isRaw(const StreamConfiguration &cfg)
+ {
+-	return libcamera::PixelFormatInfo::info(cfg.pixelFormat).colourEncoding ==
+-	       libcamera::PixelFormatInfo::ColourEncodingRAW;
++	const libcamera::PixelFormatInfo &info =
++		libcamera::PixelFormatInfo::info(cfg.pixelFormat);
++
++	if (info.colourEncoding == libcamera::PixelFormatInfo::ColourEncodingRAW)
++		return true;
++
++	const BayerFormat bayerFormat =
++		BayerFormat::fromPixelFormat(cfg.pixelFormat);
++
++	return bayerFormat.isValid() && bayerFormat.order == BayerFormat::MONO;
+ }
+ 
+ } /* namespace */
+@@ -732,29 +742,47 @@
+ 			continue;
+ 		}
+ 
+-		Configuration config;
+-		config.code = code;
+-		config.sensorSize = size;
+-		config.captureFormat = pixelFormat;
+-		config.captureSize = format.size;
+-
+-		if (converter_) {
+-			config.outputFormats = converter_->formats(pixelFormat);
+-			config.outputSizes = converter_->sizes(format.size);
+-		} else if (swIsp_) {
+-			config.outputFormats = swIsp_->formats(pixelFormat);
+-			config.outputSizes = swIsp_->sizes(pixelFormat, format.size);
+-			if (config.outputFormats.empty()) {
+-				/* Do not use swIsp for unsupported pixelFormat's. */
++		/*
++		 * The video node may advertise capture sizes that differ from
++		 * the sensor output size, for instance when an ISP crops the
++		 * sensor frame (MTK ISP5: 4608x2992 sensor -> 3264x1840
++		 * capture).  Generate one configuration per size advertised by
++		 * the video node in addition to the propagated sensor size.
++		 */
++		std::vector<Size> captureSizes = { format.size };
++		for (const SizeRange &range : videoFormat.second) {
++			if (range.min != range.max || range.max > size)
++				continue;
++			if (std::find(captureSizes.begin(), captureSizes.end(),
++				      range.max) == captureSizes.end())
++				captureSizes.push_back(range.max);
++		}
++
++		for (const Size &captureSize : captureSizes) {
++			Configuration config;
++			config.code = code;
++			config.sensorSize = size;
++			config.captureFormat = pixelFormat;
++			config.captureSize = captureSize;
++
++			if (converter_) {
++				config.outputFormats = converter_->formats(pixelFormat);
++				config.outputSizes = converter_->sizes(captureSize);
++			} else if (swIsp_) {
++				config.outputFormats = swIsp_->formats(pixelFormat);
++				config.outputSizes = swIsp_->sizes(pixelFormat, captureSize);
++				if (config.outputFormats.empty()) {
++					/* Do not use swIsp for unsupported pixelFormat's. */
++					config.outputFormats = { pixelFormat };
++					config.outputSizes = captureSize;
++				}
++			} else {
+ 				config.outputFormats = { pixelFormat };
+-				config.outputSizes = config.captureSize;
++				config.outputSizes = captureSize;
+ 			}
+-		} else {
+-			config.outputFormats = { pixelFormat };
+-			config.outputSizes = config.captureSize;
+-		}
+-
+-		configs_.push_back(config);
++
++			configs_.push_back(config);
++		}
+ 	}
+ }
+ 
+@@ -1304,16 +1332,20 @@
+ 		 * case, perform the standard pixel format based color space adjustment.
+ 		 */
+ 		if (!cfg.colorSpace) {
+-			const PixelFormatInfo &info = PixelFormatInfo::info(cfg.pixelFormat);
+-			switch (info.colourEncoding) {
+-			case PixelFormatInfo::ColourEncodingRGB:
+-				cfg.colorSpace = ColorSpace::Srgb;
+-				break;
+-			case PixelFormatInfo::ColourEncodingYUV:
+-				cfg.colorSpace = ColorSpace::Sycc;
+-				break;
+-			default:
++			if (raw) {
+ 				cfg.colorSpace = ColorSpace::Raw;
++			} else {
++				const PixelFormatInfo &info = PixelFormatInfo::info(cfg.pixelFormat);
++				switch (info.colourEncoding) {
++				case PixelFormatInfo::ColourEncodingRGB:
++					cfg.colorSpace = ColorSpace::Srgb;
++					break;
++				case PixelFormatInfo::ColourEncodingYUV:
++					cfg.colorSpace = ColorSpace::Sycc;
++					break;
++				default:
++					cfg.colorSpace = ColorSpace::Raw;
++				}
+ 			}
+ 			/*
+ 			 * Adjust the assigned color space to make sure everything is OK.
+@@ -1485,9 +1517,31 @@
+ 	 */
+ 	for (StreamRole role : roles) {
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
++		const SizeRange &range = formats.begin()->second[0];
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+ 		cfg.pixelFormat = formats.begin()->first;
+-		cfg.size = formats.begin()->second[0].max;
++		cfg.size = range.max;
++
++		/*
++		 * The software ISP processes frames on the CPU, so defaulting
++		 * to the largest resolution supported by the sensor makes
++		 * previews needlessly expensive and can exceed the amount of
++		 * contiguous memory available for frame buffers. Cap the
++		 * default processed stream size to a reasonable viewfinder
++		 * resolution, preserving the sensor aspect ratio.
++		 */
++		if (role != StreamRole::Raw && data->swIsp_) {
++			constexpr Size kMaxDefaultSize{ 1280, 720 };
++
++			if (cfg.size.width > kMaxDefaultSize.width ||
++			    cfg.size.height > kMaxDefaultSize.height) {
++				double scale = std::min(static_cast<double>(kMaxDefaultSize.width) / cfg.size.width,
++							static_cast<double>(kMaxDefaultSize.height) / cfg.size.height);
++				Size target{ static_cast<unsigned int>(cfg.size.width * scale),
++					     static_cast<unsigned int>(cfg.size.height * scale) };
++				cfg.size = adjustSize(target, range);
++			}
++		}
+ 
+ 		config->addConfiguration(cfg);
+ 	}
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -104,6 +104,16 @@
+ 				{ controls::draft::TestPatternModeColorBars, 2 },
+ 				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
+ 			},
++			.sensorDelays = { },
++		} },
++		{ "gc02k0", {
++			.unitCellSize = { 1650, 1650 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
++		{ "gc02m1b", {
++			.unitCellSize = { 1750, 1750 },
++			.testPatternModes = {},
+ 			.sensorDelays = { },
+ 		} },
+ 		{ "gc05a2", {
+@@ -261,6 +271,11 @@
+ 			.testPatternModes = {},
+ 			.sensorDelays = { },
+ 		} },
++		{ "imx355", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
+ 		{ "imx415", {
+ 			.unitCellSize = { 1450, 1450 },
+ 			.testPatternModes = {},
+@@ -334,6 +349,10 @@
+ 				.vblankDelay = 3,
+ 				.hblankDelay = 3
+ 			},
++		} },
++		{ "ov16a10", {
++			.testPatternModes = {},
++			.sensorDelays = { },
+ 		} },
+ 		{ "ov2685", {
+ 			.unitCellSize = { 1750, 1750 },
+--- /dev/null
++++ b/src/libcamera/shaders/bayer_fgbayer10.frag
+@@ -0,0 +1,159 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/*
++ * bayer_fgbayer10.frag - Fragment shader for MediaTek ISP5 FG_BAYER10
++ *
++ * Every two output pixels are stored as three 10-bit samples (30 bits) in an
++ * LSB-first bit stream, so eight pixels occupy 15 bytes.  Each 2x2 Bayer block
++ * stores two full green samples and one red/blue sample per row:
++ *
++ *   even row: S0 = pixel 2j, S1 = extra green, S2 = pixel 2j + 1
++ *   odd  row: S0 = pixel 2j, S1 = pixel 2j + 1, S2 = extra green
++ *
++ * Reconstruct the standard Bayer mosaic by keeping S0/S2 on even rows and
++ * S0/S1 on odd rows.
++ *
++ * Modified by Linaro Ltd for 10/12-bit packed vs 8-bit raw Bayer format,
++ * and for simpler demosaic algorithm.
++ * Copyright (C) 2020, Linaro
++ */
++
++#ifdef GL_ES
++precision highp float;
++#endif
++
++varying vec2 textureOut;
++
++/* the texture size in pixels */
++uniform vec2 tex_size;
++uniform vec2 tex_step;
++uniform vec2 tex_bayer_first_red;
++
++uniform sampler2D tex_y;
++uniform vec3 awb;
++uniform mat3 ccm;
++uniform vec3 blacklevel;
++uniform float gamma;
++uniform float contrastExp;
++
++float apply_contrast(float value)
++{
++	// Apply simple S-curve
++	if (value < 0.5)
++		return 0.5 * pow(value / 0.5, contrastExp);
++	else
++		return 1.0 - 0.5 * pow((1.0 - value) / 0.5, contrastExp);
++}
++
++/* Fetch one byte of the packed stream: x = byte offset, y = line. */
++float fetch_byte(float x, float y)
++{
++	vec2 coord = vec2(x, y) * tex_step;
++
++	return texture2D(tex_y, coord).r * 255.0;
++}
++
++/*
++ * Decode the normalized value of the pixel at pixel coordinates p.
++ *
++ * Each 2-pixel group starts at bit offset 30 * floor(p.x / 2).  Even rows use
++ * sample 0 for the first pixel and sample 2 for the second; odd rows use
++ * sample 0 and sample 1, dropping the extra green sample.
++ */
++float fetch_px(vec2 p)
++{
++	p = clamp(p, vec2(0.0), tex_size - vec2(1.0));
++
++	bool odd_col = mod(p.x, 2.0) >= 1.0;
++	bool odd_row = mod(floor(p.y), 2.0) >= 1.0;
++	float group = floor(p.x / 2.0);
++	float sample = odd_col ? (odd_row ? 1.0 : 2.0) : 0.0;
++	float bit = group * 30.0 + sample * 10.0;
++	float byte_offset = floor(bit / 8.0);
++	float shift = bit - byte_offset * 8.0;
++
++	float b0 = fetch_byte(byte_offset, p.y);
++	float b1 = fetch_byte(byte_offset + 1.0, p.y);
++	float value = mod(floor((b0 + b1 * 256.0) / exp2(shift)), 1024.0);
++
++	return value / 1020.0;
++}
++
++void main(void)
++{
++	vec3 rgb;
++
++	/*
++	 * center_pixel holds the pixel coordinates of the pixel being sampled
++	 * on the [0, width/height-1] range.
++	 */
++	vec2 center_pixel = floor(textureOut * tex_size);
++
++	vec2 alternate = mod(center_pixel.xy + tex_bayer_first_red, 2.0);
++	bool even_col = alternate.x < 1.0;
++	bool even_row = alternate.y < 1.0;
++
++	/*
++	 * Sample the central pixel C and its neighbours:
++	 *
++	 *   +----+----+----+----+
++	 *   | \ x|    |    |    |
++	 *   |y \ | -1 |  0 | +1 |
++	 *   +----+----+----+----+
++	 *   | +1 | D2 | A1 | D3 |
++	 *   +----+----+----+----+
++	 *   |  0 | B0 |  C | B1 |
++	 *   +----+----+----+----+
++	 *   | -1 | D0 | A0 | D1 |
++	 *   +----+----+----+----+
++	 */
++	float C = fetch_px(center_pixel);
++	vec4 patterns = vec4(
++		fetch_px(center_pixel + vec2(0.0, -1.0)),	/* A0: (0,-1) */
++		fetch_px(center_pixel + vec2(-1.0, 0.0)),	/* B0: (-1,0) */
++		fetch_px(center_pixel + vec2(-1.0, -1.0)),	/* D0: (-1,-1) */
++		fetch_px(center_pixel + vec2(1.0, -1.0)));	/* D1: (1,-1) */
++	vec4 temp = vec4(
++		fetch_px(center_pixel + vec2(0.0, 1.0)),	/* A1: (0,1) */
++		fetch_px(center_pixel + vec2(1.0, 0.0)),	/* B1: (1,0) */
++		fetch_px(center_pixel + vec2(1.0, 1.0)),	/* D3: (1,1) */
++		fetch_px(center_pixel + vec2(-1.0, 1.0)));	/* D2: (-1,1) */
++	patterns = (patterns + temp) * 0.5;
++		/* .x = (A0 + A1) / 2.0, .y = (B0 + B1) / 2.0 */
++		/* .z = (D0 + D3) / 2.0, .w = (D1 + D2) / 2.0 */
++	patterns.w = (patterns.z + patterns.w) * 0.5;
++	patterns.z = (patterns.x + patterns.y) * 0.5;
++
++	rgb = even_col ?
++		(even_row ?
++			vec3(C, patterns.zw) :
++			vec3(patterns.x, C, patterns.y)) :
++		(even_row ?
++			vec3(patterns.y, C, patterns.x) :
++			vec3(patterns.wz, C));
++
++	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
++
++	/* Apply AWB gains, and saturate each channel at sensor range */
++	rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
++
++	/* Colour Correction Matrix */
++	rgb = ccm * rgb;
++
++	/*
++	 * Contrast
++	 * contrastExp 0..2 contrast to 0..infinity; avoid actual infinity at tan(pi/2)
++	 */
++	rgb = clamp(rgb, 0.0, 1.0);
++	rgb.r = apply_contrast(rgb.r);
++	rgb.g = apply_contrast(rgb.g);
++	rgb.b = apply_contrast(rgb.b);
++
++	/* Apply gamma after colour correction */
++	rgb = pow(rgb, vec3(gamma));
++
++#if defined (SWAP_BLUE)
++	gl_FragColor = vec4(rgb.bgr, 1.0);
++#else
++	gl_FragColor = vec4(rgb, 1.0);
++#endif
++}
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -52,6 +52,9 @@
+     #define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
+     #endif
+ 
++#if defined(MONO)
++    rgb = vec3(fetch(center.x, center.y));
++#else
+     float C = fetch(center.x, center.y); // ( 0, 0)
+     const vec4 kC = vec4( 4.0,  6.0,  5.0,  5.0) / 8.0;
+ 
+@@ -128,6 +131,7 @@
+         ((alternate.x == 0.0) ?
+             vec3(PATTERN.w, C, PATTERN.z) :
+             vec3(PATTERN.yx, C));
++#endif
+ 
+     /*
+      * \todo: Black level normalising, AWB and digital gain could be
+@@ -135,11 +139,13 @@
+      */
+     rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+ 
++#if !defined(MONO)
+     /* Apply AWB gains, and saturate each channel at sensor range */
+     rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));
+ 
+     /* Colour Correction Matrix */
+     rgb = ccm * rgb;
++#endif
+ 
+     /*
+      * Contrast
+--- a/src/libcamera/shaders/meson.build
++++ b/src/libcamera/shaders/meson.build
+@@ -4,6 +4,7 @@
+ # for the purposes of inclusion in OpenGL debayering
+ shader_files = files([
+     'bayer_1x_packed.frag',
++    'bayer_fgbayer10.frag',
+     'bayer_unpacked.frag',
+     'bayer_unpacked.vert',
+     'identity.vert',
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -48,6 +48,7 @@
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
++	void process1(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 
+@@ -263,6 +264,39 @@
+ }
+ 
+ template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayerMono8_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	const uint8_t *curr = (const uint8_t *)src[1] + xShift_;
++
++	for (int x = 0; x < (int)window_.width;) {
++		uint8_t value = curr[x];
++		STORE_PIXEL(value, value, value)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayerMono10_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	const uint16_t *curr = (const uint16_t *)src[1] + xShift_;
++
++	for (int x = 0; x < (int)window_.width;) {
++		uint8_t value = curr[x] / 4;
++		STORE_PIXEL(value, value, value)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled>
++void DebayerCpu::debayerMono12_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	const uint16_t *curr = (const uint16_t *)src[1] + xShift_;
++
++	for (int x = 0; x < (int)window_.width;) {
++		uint8_t value = curr[x] / 16;
++		STORE_PIXEL(value, value, value)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled>
+ void DebayerCpu::debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
+ {
+ 	const int widthInBytes = window_.width * 5 / 4;
+@@ -351,6 +385,113 @@
+ 	}
+ }
+ 
++/*
++ * MediaTek ISP5 FG_BAYER10 packs two output pixels into three 10-bit samples
++ * (30 bits), so eight pixels occupy 15 bytes as an LSB-first bit stream.
++ * Each 2x2 Bayer block stores two full green samples and one red/blue sample
++ * per row:
++ *
++ *   even row: S0 = pixel 2j,     S1 = extra green, S2 = pixel 2j + 1
++ *   odd  row: S0 = pixel 2j,     S1 = pixel 2j + 1, S2 = extra green
++ *
++ * Reconstruct the standard Bayer mosaic by keeping S0/S2 on even rows and
++ * S0/S1 on odd rows, then re-use the standard 10-bit unpacked macros.
++ */
++static inline void fgBayer10ReadGroup(const uint8_t *src, unsigned int shift,
++				      uint16_t &s0, uint16_t &s1, uint16_t &s2)
++{
++	uint64_t word = static_cast<uint64_t>(src[0]) |
++			(static_cast<uint64_t>(src[1]) << 8) |
++			(static_cast<uint64_t>(src[2]) << 16) |
++			(static_cast<uint64_t>(src[3]) << 24);
++
++	if (shift >= 4)
++		word |= static_cast<uint64_t>(src[4]) << 32;
++
++	word >>= shift;
++	s0 = word & 0x3ff;
++	s1 = (word >> 10) & 0x3ff;
++	s2 = (word >> 20) & 0x3ff;
++}
++
++static void fgBayer10DecodeRow(const uint8_t *src, unsigned int width,
++			       bool oddRow, uint16_t *dst)
++{
++	for (unsigned int x = 0; x < width; x += 2) {
++		unsigned int group = x / 2;
++		unsigned int bit = group * 30;
++		uint16_t s0, s1, s2;
++
++		fgBayer10ReadGroup(src + bit / 8, bit % 8, s0, s1, s2);
++		dst[x] = s0;
++		dst[x + 1] = oddRow ? s1 : s2;
++	}
++}
++
++#define FGBAYER10_DECODE_LINES(oddRow)                                          \
++	const unsigned int width = window_.width;                               \
++	static thread_local std::vector<uint16_t> rows[3];                      \
++                                                                                \
++	for (int i = 0; i < 3; i++)                                             \
++		rows[i].resize(width + 2);                                      \
++                                                                                \
++	fgBayer10DecodeRow(src[0], width, !(oddRow), rows[0].data() + 1);       \
++	fgBayer10DecodeRow(src[1], width, (oddRow), rows[1].data() + 1);        \
++	fgBayer10DecodeRow(src[2], width, !(oddRow), rows[2].data() + 1);       \
++                                                                                \
++	for (int i = 0; i < 3; i++) {                                           \
++		rows[i][0] = rows[i][1];                                         \
++		rows[i][width + 1] = rows[i][width];                             \
++	}                                                                       \
++                                                                                \
++	const uint16_t *prev = rows[0].data() + 1;                              \
++	const uint16_t *curr = rows[1].data() + 1;                              \
++	const uint16_t *next = rows[2].data() + 1;
++
++template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++void DebayerCpu::debayer10FG_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	FGBAYER10_DECODE_LINES(oddRow)
++
++	for (int x = 0; x < (int)width;) {
++		BGGR_BGR888(1, 1, 4)
++		GBRG_BGR888(1, 1, 4)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++void DebayerCpu::debayer10FG_GRGR_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	FGBAYER10_DECODE_LINES(oddRow)
++
++	for (int x = 0; x < (int)width;) {
++		GRBG_BGR888(1, 1, 4)
++		RGGB_BGR888(1, 1, 4)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++void DebayerCpu::debayer10FG_GBGB_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	FGBAYER10_DECODE_LINES(oddRow)
++
++	for (int x = 0; x < (int)width;) {
++		GBRG_BGR888(1, 1, 4)
++		BGGR_BGR888(1, 1, 4)
++	}
++}
++
++template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++void DebayerCpu::debayer10FG_RGRG_BGR888(uint8_t *dst, const uint8_t *src[])
++{
++	FGBAYER10_DECODE_LINES(oddRow)
++
++	for (int x = 0; x < (int)width;) {
++		RGGB_BGR888(1, 1, 4)
++		GRBG_BGR888(1, 1, 4)
++	}
++}
++
+ template<bool addAlphaByte, bool ccmEnabled>
+ void DebayerCpu::debayer12P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
+ {
+@@ -439,11 +580,32 @@
+ 						   formats::XBGR8888,
+ 						   formats::ABGR8888 };
+ 
++	if (bayerFormat.packing == BayerFormat::Packing::None &&
++	    bayerFormat.order == BayerFormat::MONO &&
++	    (bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 ||
++	     bayerFormat.bitDepth == 12)) {
++		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
++		config.patternSize.width = 1;
++		config.patternSize.height = 1;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
+ 		config.patternSize.width = 2;
++		config.patternSize.height = 2;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
++	if (bayerFormat.bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::FGBayer10 &&
++	    isStandardBayerOrder(bayerFormat.order)) {
++		config.bpp = 15;
++		config.patternSize.width = 8; /* 15 bytes per *8* pixels */
+ 		config.patternSize.height = 2;
+ 		config.outputFormats = outputFormats;
+ 		return 0;
+@@ -526,6 +688,14 @@
+ 			    ? (ccmEnabled ? &DebayerCpu::method1<true, true> : &DebayerCpu::method1<true, false>)    \
+ 			    : (ccmEnabled ? &DebayerCpu::method1<false, true> : &DebayerCpu::method1<false, false>);
+ 
++#define SET_DEBAYER_METHODS_FG(method0, method1)                                                                        \
++	debayer0_ = addAlphaByte                                                                                     \
++			    ? (ccmEnabled ? &DebayerCpu::method0<true, true, false> : &DebayerCpu::method0<true, false, false>)    \
++			    : (ccmEnabled ? &DebayerCpu::method0<false, true, false> : &DebayerCpu::method0<false, false, false>); \
++	debayer1_ = addAlphaByte                                                                                     \
++			    ? (ccmEnabled ? &DebayerCpu::method1<true, true, true> : &DebayerCpu::method1<true, false, true>)    \
++			    : (ccmEnabled ? &DebayerCpu::method1<false, true, true> : &DebayerCpu::method1<false, false, true>);
++
+ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 				    PixelFormat outputFormat,
+ 				    bool ccmEnabled)
+@@ -570,12 +740,30 @@
+ 		case BayerFormat::RGGB:
+ 			bayerFormat.order = BayerFormat::BGGR;
+ 			break;
++		case BayerFormat::MONO:
++			swapRedBlueGains_ = false;
++			break;
+ 		default:
+ 			return invalidFmt();
+ 		}
+ 		break;
+ 	default:
+ 		return invalidFmt();
++	}
++
++	if (bayerFormat.packing == BayerFormat::Packing::None &&
++	    bayerFormat.order == BayerFormat::MONO) {
++		switch (bayerFormat.bitDepth) {
++		case 8:
++			SET_DEBAYER_METHODS(debayerMono8_BGR888, debayerMono8_BGR888)
++			return 0;
++		case 10:
++			SET_DEBAYER_METHODS(debayerMono10_BGR888, debayerMono10_BGR888)
++			return 0;
++		case 12:
++			SET_DEBAYER_METHODS(debayerMono12_BGR888, debayerMono12_BGR888)
++			return 0;
++		}
+ 	}
+ 
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
+@@ -594,6 +782,26 @@
+ 		}
+ 		setupStandardBayerOrder(bayerFormat.order);
+ 		return 0;
++	}
++
++	if (bayerFormat.bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::FGBayer10) {
++		switch (bayerFormat.order) {
++		case BayerFormat::BGGR:
++			SET_DEBAYER_METHODS_FG(debayer10FG_BGBG_BGR888, debayer10FG_GRGR_BGR888)
++			return 0;
++		case BayerFormat::GBRG:
++			SET_DEBAYER_METHODS_FG(debayer10FG_GBGB_BGR888, debayer10FG_RGRG_BGR888)
++			return 0;
++		case BayerFormat::GRBG:
++			SET_DEBAYER_METHODS_FG(debayer10FG_GRGR_BGR888, debayer10FG_BGBG_BGR888)
++			return 0;
++		case BayerFormat::RGGB:
++			SET_DEBAYER_METHODS_FG(debayer10FG_RGRG_BGR888, debayer10FG_GBGB_BGR888)
++			return 0;
++		default:
++			break;
++		}
+ 	}
+ 
+ 	if (bayerFormat.bitDepth == 10 &&
+@@ -680,21 +888,28 @@
+ 		return -EINVAL;
+ 	}
+ 
++	bool mono = BayerFormat::fromPixelFormat(inputCfg.pixelFormat).order ==
++		    BayerFormat::MONO;
++	bool useCcm = ccmEnabled && !mono;
++
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+ 				      outputCfg.pixelFormat,
+-				      ccmEnabled);
++				      useCcm);
+ 	if (ret != 0)
+ 		return -EINVAL;
+ 
+-	ccmEnabled_ = ccmEnabled;
++	ccmEnabled_ = useCcm;
+ 
+ 	/*
+ 	 * Lookup tables must be initialized because the initial value is used for
+ 	 * the first two frames, i.e. until stats processing starts providing its
+-	 * own parameters. Let's enforce recomputing lookup tables by setting the
+-	 * stored last used gamma to an out-of-range value.
++	 * own parameters. Initialize them with the default parameters and force
++	 * the next frame to recompute them, as the parameters received from the
++	 * IPA may differ from the defaults.
+ 	 */
+-	params_.gamma = 1.0;
++	params_ = DebayerParams{};
++	params_.gamma = -1.0;
++	updateLookupTables(DebayerParams{});
+ 
+ 	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+ 		    ~(inputConfig_.patternSize.width - 1);
+@@ -847,7 +1062,9 @@
+ 	/* Adjust dst for yStart_ */
+ 	dst += yStart_ * debayer_->outputConfig_.stride;
+ 
+-	if (debayer_->inputConfig_.patternSize.height == 2)
++	if (debayer_->inputConfig_.patternSize.height == 1)
++		process1(frame, src, dst);
++	else if (debayer_->inputConfig_.patternSize.height == 2)
+ 		process2(frame, src, dst);
+ 	else
+ 		process4(frame, src, dst);
+@@ -856,6 +1073,33 @@
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+ 	debayer_->workPendingMutex_.unlock();
+ 	debayer_->workPendingCv_.notify_one();
++}
++
++void DebayerCpuThread::process1(uint32_t frame, const uint8_t *src, uint8_t *dst)
++{
++	unsigned int outputStride = debayer_->outputConfig_.stride;
++	unsigned int inputStride = debayer_->inputConfig_.stride;
++	unsigned int lineBytes = debayer_->window_.width *
++				 debayer_->inputConfig_.bpp / 8;
++	const uint8_t *linePointers[3];
++
++	for (unsigned int y = yStart_; y < yEnd_; y++) {
++		const uint8_t *line = src;
++
++		if (enableInputMemcpy_) {
++			memcpy(lineBuffers_[0].data(), src, lineBytes);
++			line = lineBuffers_[0].data();
++		}
++
++		linePointers[0] = line;
++		linePointers[1] = line;
++		linePointers[2] = line;
++		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
++		debayer_->debayer0(dst, linePointers);
++
++		src += inputStride;
++		dst += outputStride;
++	}
+ }
+ 
+ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+@@ -1149,6 +1393,9 @@
+ 	if (patternSize.isNull())
+ 		return {};
+ 
++	if (patternSize.width == 1 && patternSize.height == 1)
++		return SizeRange(Size(1, 1), inputSize, 1, 1);
++
+ 	/* No need for top/bottom border with a pattern height of 2 */
+ 	if (patternSize.height == 2)
+ 		borderHeight = 0;
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -101,6 +101,13 @@
+ 	void debayer12_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer12_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
++	/* unpacked 8/10/12-bit monochrome formats */
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayerMono8_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayerMono10_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled>
++	void debayerMono12_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	/* CSI-2 packed 10-bit raw bayer format (all the 4 orders) */
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+@@ -110,6 +117,15 @@
+ 	void debayer10P_GBGB_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_RGRG_BGR888(uint8_t *dst, const uint8_t *src[]);
++	/* MediaTek ISP5 FG_BAYER10 packed 10-bit raw bayer format (all 4 orders) */
++	template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++	void debayer10FG_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++	void debayer10FG_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++	void debayer10FG_GBGB_BGR888(uint8_t *dst, const uint8_t *src[]);
++	template<bool addAlphaByte, bool ccmEnabled, bool oddRow>
++	void debayer10FG_RGRG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	/* CSI-2 packed 12-bit raw bayer format (all the 4 orders) */
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer12P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -60,11 +60,32 @@
+ 						   formats::XBGR8888,
+ 						   formats::ABGR8888 };
+ 
++	if (bayerFormat.packing == BayerFormat::Packing::None &&
++	    bayerFormat.order == BayerFormat::MONO &&
++	    (bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 ||
++	     bayerFormat.bitDepth == 12)) {
++		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
++		config.patternSize.width = 1;
++		config.patternSize.height = 1;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
+ 		config.patternSize.width = 2;
++		config.patternSize.height = 2;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
++	if (bayerFormat.bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::FGBayer10 &&
++	    isStandardBayerOrder(bayerFormat.order)) {
++		config.bpp = 15;
++		config.patternSize.width = 8; /* 15 bytes per *8* pixels */
+ 		config.patternSize.height = 2;
+ 		config.outputFormats = outputFormats;
+ 		return 0;
+@@ -179,8 +200,15 @@
+ 	shaderStridePixels_ = inputConfig_.stride;
+ 
+ 	switch (inputFormat) {
++	case libcamera::formats::R8:
++	case libcamera::formats::R10:
++	case libcamera::formats::R12:
++		firstRed_x_ = 0.0;
++		firstRed_y_ = 0.0;
++		break;
+ 	case libcamera::formats::SBGGR8:
+ 	case libcamera::formats::SBGGR10_CSI2P:
++	case libcamera::formats::SBGGR10_FGBAYER10:
+ 	case libcamera::formats::SBGGR12_CSI2P:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 1.0;
+@@ -199,6 +227,7 @@
+ 		break;
+ 	case libcamera::formats::SRGGB8:
+ 	case libcamera::formats::SRGGB10_CSI2P:
++	case libcamera::formats::SRGGB10_FGBAYER10:
+ 	case libcamera::formats::SRGGB12_CSI2P:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 0.0;
+@@ -210,6 +239,27 @@
+ 
+ 	/* Shader selection */
+ 	switch (inputFormat) {
++	case libcamera::formats::R8:
++		egl_.pushEnv(shaderEnv, "#define MONO");
++		fragmentShaderData = bayer_unpacked_frag;
++		vertexShaderData = bayer_unpacked_vert;
++		break;
++	case libcamera::formats::R10:
++		egl_.pushEnv(shaderEnv, "#define RAW10P");
++		egl_.pushEnv(shaderEnv, "#define MONO");
++		fragmentShaderData = bayer_unpacked_frag;
++		vertexShaderData = bayer_unpacked_vert;
++		glFormat_ = GL_RG;
++		bytesPerPixel_ = 2;
++		break;
++	case libcamera::formats::R12:
++		egl_.pushEnv(shaderEnv, "#define RAW12P");
++		egl_.pushEnv(shaderEnv, "#define MONO");
++		fragmentShaderData = bayer_unpacked_frag;
++		vertexShaderData = bayer_unpacked_vert;
++		glFormat_ = GL_RG;
++		bytesPerPixel_ = 2;
++		break;
+ 	case libcamera::formats::SBGGR8:
+ 	case libcamera::formats::SGBRG8:
+ 	case libcamera::formats::SGRBG8:
+@@ -232,6 +282,12 @@
+ 			vertexShaderData = identity_vert;
+ 			shaderStridePixels_ = width_;
+ 		}
++		break;
++	case libcamera::formats::SBGGR10_FGBAYER10:
++	case libcamera::formats::SRGGB10_FGBAYER10:
++		fragmentShaderData = bayer_fgbayer10_frag;
++		vertexShaderData = identity_vert;
++		shaderStridePixels_ = width_;
+ 		break;
+ 	case libcamera::formats::SBGGR12_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
+@@ -708,6 +764,9 @@
+ 	if (patternSize.isNull())
+ 		return {};
+ 
++	if (patternSize.width == 1 && patternSize.height == 1)
++		return SizeRange(Size(1, 1), inputSize, 1, 1);
++
+ 	/* No need for top/bottom border with a pattern height of 2 */
+ 	if (patternSize.height == 2)
+ 		borderHeight = 0;
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -10,6 +10,8 @@
+  */
+ 
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
++
++#include <algorithm>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -68,7 +70,7 @@
+  * also indicates if processLine2() should be called or not.
+  * This may only be called after a successful configure() call.
+  *
+- * Valid sizes are: 1x1, 2x2, 4x2 or 4x4.
++ * Valid sizes are: 1x1, 2x2, 4x2, 8x2 or 4x4.
+  *
+  * \return The pattern size
+  */
+@@ -179,7 +181,19 @@
+ 	uint64_t sumG = 0;                \
+ 	uint64_t sumB = 0;
+ 
++/*
++ * Clamp pixel values to the nominal range of the input format. Sensors can
++ * occasionally output values outside that range, which would overflow the
++ * histogram index below.
++ */
++#define SWSTATS_CLAMP_PIXEL(pixel, div)         \
++	pixel = std::min<unsigned int>(pixel, 256 * (div) - 1)
++
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div) \
++	SWSTATS_CLAMP_PIXEL(r, div);       \
++	SWSTATS_CLAMP_PIXEL(g, div);       \
++	SWSTATS_CLAMP_PIXEL(b, div);       \
++                                           \
+ 	sumR += r;                         \
+ 	sumG += g;                         \
+ 	sumB += b;                         \
+@@ -264,6 +278,50 @@
+ 
+ 		g = (g + g2) / 2;
+ 
++		/* divide Y by 16 for 12 -> 8 bpp value */
++		SWSTATS_ACCUMULATE_LINE_STATS(16)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
++void SwStatsCpu::statsMono8Line0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint8_t *line = src[1] + window_.x;
++
++	SWSTATS_START_LINE_STATS(uint8_t)
++
++	for (unsigned int x = 0; x < window_.width; x++) {
++		r = g = g2 = b = line[x];
++		SWSTATS_ACCUMULATE_LINE_STATS(1)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
++void SwStatsCpu::statsMono10Line0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint16_t *line = (const uint16_t *)src[1] + window_.x;
++
++	SWSTATS_START_LINE_STATS(uint16_t)
++
++	for (unsigned int x = 0; x < window_.width; x++) {
++		r = g = g2 = b = line[x];
++		/* divide Y by 4 for 10 -> 8 bpp value */
++		SWSTATS_ACCUMULATE_LINE_STATS(4)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
++void SwStatsCpu::statsMono12Line0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint16_t *line = (const uint16_t *)src[1] + window_.x;
++
++	SWSTATS_START_LINE_STATS(uint16_t)
++
++	for (unsigned int x = 0; x < window_.width; x++) {
++		r = g = g2 = b = line[x];
+ 		/* divide Y by 16 for 12 -> 8 bpp value */
+ 		SWSTATS_ACCUMULATE_LINE_STATS(16)
+ 	}
+@@ -291,6 +349,97 @@
+ 		r = src1[x + 1];
+ 		g = (g + g2) / 2;
+ 		/* Data is already 8 bits, divide by 1 */
++		SWSTATS_ACCUMULATE_LINE_STATS(1)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
++/*
++ * MediaTek ISP5 FG_BAYER10 packs two output pixels into three 10-bit samples
++ * (30 bits), with eight pixels occupying 15 bytes.  The stats functions only
++ * need the top 8 bits of the two standard-mosaic pixels in each sampled 2x2
++ * block, so decode those samples directly from the bit stream.
++ */
++static inline void fgBayer10ReadPair(const uint8_t *src, unsigned int x,
++				     bool oddRow, uint16_t &p0, uint16_t &p1)
++{
++	unsigned int group = x / 2;
++	unsigned int bit = group * 30;
++	unsigned int byte = bit / 8;
++	unsigned int shift = bit % 8;
++	const uint8_t *p = src + byte;
++	uint64_t word = static_cast<uint64_t>(p[0]) |
++			(static_cast<uint64_t>(p[1]) << 8) |
++			(static_cast<uint64_t>(p[2]) << 16) |
++			(static_cast<uint64_t>(p[3]) << 24);
++
++	if (shift >= 4)
++		word |= static_cast<uint64_t>(p[4]) << 32;
++
++	word >>= shift;
++	p0 = word & 0x3ff;
++	p1 = (word >> (oddRow ? 10 : 20)) & 0x3ff;
++}
++
++void SwStatsCpu::statsBGGR10FGLine0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint8_t *src0 = src[1] + window_.x * 15 / 8;
++	const uint8_t *src1 = src[2] + window_.x * 15 / 8;
++	bool src0Odd = false;
++	bool src1Odd = true;
++
++	if (swapLines_) {
++		std::swap(src0, src1);
++		std::swap(src0Odd, src1Odd);
++	}
++
++	SWSTATS_START_LINE_STATS(uint8_t)
++
++	/* x += 4 sample every other 2x2 block */
++	for (unsigned int x = 0; x < window_.width; x += 4) {
++		uint16_t p0, p1, p2, p3;
++
++		fgBayer10ReadPair(src0, x, src0Odd, p0, p1);
++		fgBayer10ReadPair(src1, x, src1Odd, p2, p3);
++
++		b = p0 >> 2;
++		g = p1 >> 2;
++		g2 = p2 >> 2;
++		r = p3 >> 2;
++		g = (g + g2) / 2;
++		SWSTATS_ACCUMULATE_LINE_STATS(1)
++	}
++
++	SWSTATS_FINISH_LINE_STATS()
++}
++
++void SwStatsCpu::statsGBRG10FGLine0(const uint8_t *src[], SwIspStats &stats)
++{
++	const uint8_t *src0 = src[1] + window_.x * 15 / 8;
++	const uint8_t *src1 = src[2] + window_.x * 15 / 8;
++	bool src0Odd = false;
++	bool src1Odd = true;
++
++	if (swapLines_) {
++		std::swap(src0, src1);
++		std::swap(src0Odd, src1Odd);
++	}
++
++	SWSTATS_START_LINE_STATS(uint8_t)
++
++	/* x += 4 sample every other 2x2 block */
++	for (unsigned int x = 0; x < window_.width; x += 4) {
++		uint16_t p0, p1, p2, p3;
++
++		fgBayer10ReadPair(src0, x, src0Odd, p0, p1);
++		fgBayer10ReadPair(src1, x, src1Odd, p2, p3);
++
++		g = p0 >> 2;
++		b = p1 >> 2;
++		r = p2 >> 2;
++		g2 = p3 >> 2;
++		g = (g + g2) / 2;
+ 		SWSTATS_ACCUMULATE_LINE_STATS(1)
+ 	}
+ 
+@@ -474,6 +623,31 @@
+ 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+ 
+ 	if (bayerFormat.packing == BayerFormat::Packing::None &&
++	    bayerFormat.order == BayerFormat::MONO) {
++		processFrame_ = &SwStatsCpu::processMonoFrame;
++		patternSize_.width = 1;
++		patternSize_.height = 1;
++		ySkipMask_ = 0;
++		xShift_ = 0;
++		swapLines_ = false;
++
++		switch (bayerFormat.bitDepth) {
++		case 8:
++			stats0_ = &SwStatsCpu::statsMono8Line0;
++			sumShift_ = 0;
++			return 0;
++		case 10:
++			stats0_ = &SwStatsCpu::statsMono10Line0;
++			sumShift_ = 2;
++			return 0;
++		case 12:
++			stats0_ = &SwStatsCpu::statsMono12Line0;
++			sumShift_ = 4;
++			return 0;
++		}
++	}
++
++	if (bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    setupStandardBayerOrder(bayerFormat.order) == 0) {
+ 		processFrame_ = &SwStatsCpu::processBayerFrame2;
+ 		switch (bayerFormat.bitDepth) {
+@@ -494,6 +668,32 @@
+ 
+ 	uint8_t bitDepth = bayerFormat.bitDepth;
+ 
++	if (bitDepth == 10 &&
++	    bayerFormat.packing == BayerFormat::Packing::FGBayer10) {
++		patternSize_.width = 8; /* 15 bytes per *8* pixels */
++		patternSize_.height = 2;
++
++		ySkipMask_ = 0x02;
++		xShift_ = 0;
++		sumShift_ = 0;
++		processFrame_ = &SwStatsCpu::processBayerFrame2;
++
++		switch (bayerFormat.order) {
++		case BayerFormat::BGGR:
++		case BayerFormat::GRBG:
++			stats0_ = &SwStatsCpu::statsBGGR10FGLine0;
++			swapLines_ = bayerFormat.order == BayerFormat::GRBG;
++			return 0;
++		case BayerFormat::GBRG:
++		case BayerFormat::RGGB:
++			stats0_ = &SwStatsCpu::statsGBRG10FGLine0;
++			swapLines_ = bayerFormat.order == BayerFormat::RGGB;
++			return 0;
++		default:
++			break;
++		}
++	}
++
+ 	if ((bitDepth == 10 || bitDepth == 12) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::CSI2) {
+ 		if (bitDepth == 10)
+@@ -594,6 +794,23 @@
+ 	}
+ }
+ 
++void SwStatsCpu::processMonoFrame(MappedFrameBuffer &in)
++{
++	const uint8_t *src = in.planes()[0].data();
++	const uint8_t *linePointers[3];
++
++	/* Adjust src for starting at window_.y */
++	src += window_.y * stride_;
++
++	for (unsigned int y = 0; y < window_.height; y++) {
++		linePointers[0] = src;
++		linePointers[1] = src;
++		linePointers[2] = src;
++		(this->*stats0_)(linePointers, stats_[0]);
++		src += stride_;
++	}
++}
++
+ /**
+  * \brief Calculate statistics for a frame in one go
+  * \param[in] frame The frame number
+--- a/src/libcamera/v4l2_pixelformat.cpp
++++ b/src/libcamera/v4l2_pixelformat.cpp
+@@ -169,6 +169,10 @@
+ 		{ formats::SGRBG10_CSI2P, "10-bit Bayer GRGR/BGBG Packed" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SRGGB10P),
+ 		{ formats::SRGGB10_CSI2P, "10-bit Bayer RGRG/GBGB Packed" } },
++	{ V4L2PixelFormat(v4l2_fourcc('p', 'R', 'M', 'T')),
++		{ formats::SRGGB10_FGBAYER10, "10-bit Bayer RGRG/GBGB FG_BAYER10 packed" } },
++	{ V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')),
++		{ formats::SBGGR10_FGBAYER10, "10-bit Bayer BGBG/GRGR FG_BAYER10 packed" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SBGGR12),
+ 		{ formats::SBGGR12, "12-bit Bayer BGBG/GRGR" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SGBRG12),
