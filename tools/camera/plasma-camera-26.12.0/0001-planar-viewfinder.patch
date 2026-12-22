@@ -1,0 +1,289 @@
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -11,6 +11,7 @@
+ #include <QThread>
+ #include <QMetaType>
+ #include <QCameraFormat>
++#include <QVideoFrame>
+ 
+ #include <memory>
+ #include <libcamera/libcamera.h>
+@@ -49,7 +50,7 @@
+     // TODO: https://stackoverflow.com/questions/8455887/stack-object-qt-signal-and-parameter-as-reference
+     //		- might not work properly for QQueue unless copy constructor is done recursively
+     //		- it looks like slots with queued connection might work really nicely?
+-    void viewFinderFrame(const QImage &frame); // connect to this to get new frames
++    void viewFinderFrame(const QVideoFrame &frame);
+     void stillCaptureFrames(const QQueue<QImage> &frames); // connect to this to get captures
+ 
+ public Q_SLOTS:
+@@ -78,7 +79,7 @@
+ 
+     // Photo capture
+     void requestNextFrame(); // triggered by timer, queues a frame request to libcamera
+-    void processRequestDataAndEmit(); // triggered when libcamera processes the current data into a QImage and emits
++    void processRequestDataAndEmit();
+ 
+ private:
+ 	enum class State
+@@ -120,7 +121,8 @@
+     int createRequests();
+ 
+     void requestComplete(libcamera::Request *request);
+-    void processRequestData(); // convert buffers to QImage stored at m_image
++    QVideoFrame processRequestData();
++    QVideoFrame copyYuv420(const Image &image) const;
+ 
+     bool m_error = false;
+     QString m_errorString;
+@@ -136,6 +138,7 @@
+     std::unique_ptr<libcamera::CameraConfiguration> m_config;
+ 
+     QSize m_size;
++    QVideoFrameFormat m_previewFormat;
+     QImage m_image;
+     Converter m_converter;
+     libcamera::PixelFormat m_format;
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -2,6 +2,9 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "worker.h"
++#include <QSemaphore>
++#include <QThreadPool>
++#include <cstring>
+ 
+ static const QMap<libcamera::PixelFormat, QImage::Format> NATIVE_FORMATS{
+     {libcamera::formats::ABGR8888, QImage::Format_RGBX8888},
+@@ -192,8 +195,10 @@
+ 
+ void Worker::processRequestDataAndEmit()
+ {
+-    // Populates m_image
+-    processRequestData();
++    const QVideoFrame frame = processRequestData();
++    if (!frame.isValid()) {
++        return;
++    }
+ 
+     // Implement photo capture
+     if (m_mode == CaptureMode::StillImage) {
+@@ -204,7 +209,13 @@
+         }
+ 
+         // Add image to frames used for shot
+-        m_stillCaptureFrames.enqueue(m_image.copy());
++        const QImage still = m_previewFormat.isValid() ? frame.toImage() : m_image.copy();
++        if (still.isNull()) {
++            setMode(CaptureMode::ViewFinder);
++            setError(QStringLiteral("Could not convert the captured frame"));
++            return;
++        }
++        m_stillCaptureFrames.enqueue(still);
+ 
+         // Once we reach 5 frames, emit the photo
+         if (m_stillCaptureFrames.length() == 5) {
+@@ -213,18 +224,76 @@
+         }
+     }
+ 
+-    // Emit view finder frame, m_image is moved for performance
+-    Q_EMIT viewFinderFrame(std::move(m_image));
++    Q_EMIT viewFinderFrame(frame);
++}
++
++QVideoFrame Worker::copyYuv420(const Image &image) const
++{
++    if (image.numPlanes() != 3)
++        return {};
++
++    QVideoFrame frame(m_previewFormat);
++    if (!frame.map(QVideoFrame::WriteOnly))
++        return {};
++
++    const bool swapChroma = m_format == libcamera::formats::YVU420;
++    struct Plane {
++        const unsigned char *source;
++        unsigned char *dest;
++        int width;
++        int rows;
++        int stride;
++
++        void copy() const
++        {
++            if (stride == width) {
++                std::memcpy(dest, source, size_t(width) * rows);
++            } else {
++                for (int row = 0; row < rows; ++row)
++                    std::memcpy(dest + row * stride, source + row * width, width);
++            }
++        }
++    };
++    Plane planes[3];
++    for (int plane = 0; plane < 3; ++plane) {
++        const auto source = image.data(plane && swapChroma ? 3 - plane : plane);
++        const int width = plane ? m_size.width() / 2 : m_size.width();
++        const int rows = plane ? m_size.height() / 2 : m_size.height();
++        const int stride = frame.bytesPerLine(plane);
++        auto *dest = frame.bits(plane);
++        if (!dest || stride < width || source.size() < size_t(width) * rows
++            || frame.mappedBytes(plane) < qsizetype(stride) * rows) {
++            frame.unmap();
++            return {};
++        }
++        planes[plane] = {source.data(), dest, width, rows, stride};
++    }
++    QSemaphore copied;
++    const auto copyChroma = [&planes] {
++        planes[1].copy();
++        planes[2].copy();
++    };
++    const bool parallel = QThreadPool::globalInstance()->tryStart([copyChroma, &copied] {
++        copyChroma();
++        copied.release();
++    });
++    planes[0].copy();
++    if (parallel)
++        copied.acquire();
++    else
++        copyChroma();
++    frame.unmap();
++    return frame;
+ }
+ 
+-void Worker::processRequestData()
++QVideoFrame Worker::processRequestData()
+ {
+     libcamera::Request *request;
+     {
+         // Obtain a finished request from the queue
+         const QMutexLocker lock(&m_doneMutex);
+         if (m_doneQueue.isEmpty()) {
+-            return;
++            return {};
+         }
+         request = m_doneQueue.dequeue();
+     }
+@@ -233,19 +302,24 @@
+         // Return request to the free queue for new requests
+         const QMutexLocker lock(&m_freeMutex);
+         m_freeQueue.enqueue(request);
+-        return;
++        return {};
+     }
+ 
+     libcamera::FrameBuffer *buffer = request->buffers().at(m_stream);
+     Image *image = m_mappedBuffers[buffer].get();
+ 
+-    // Load frame into m_image
++    QVideoFrame frame;
+     size_t size = buffer->metadata().planes()[0].bytesused;
+-    if (getNativeFormats().contains(m_format)) {
++    if (m_previewFormat.isValid()) {
++        if (buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess)
++            frame = copyYuv420(*image);
++    } else if (getNativeFormats().contains(m_format)) {
+         m_image =
+             QImage(image->data(0).data(), m_size.width(), m_size.height(), static_cast<qsizetype>(size) / m_size.height(), NATIVE_FORMATS[m_format]).copy();
++        frame = QVideoFrame(m_image);
+     } else {
+         m_converter.convert(image, size, &m_image);
++        frame = QVideoFrame(m_image);
+     }
+ 
+     {
+@@ -253,6 +327,7 @@
+         const QMutexLocker lock(&m_freeMutex);
+         m_freeQueue.enqueue(request);
+     }
++    return frame;
+ }
+ 
+ void Worker::startViewFinder()
+@@ -517,7 +592,15 @@
+ int Worker::setFormat(const QSize &size, const libcamera::PixelFormat &format, const libcamera::ColorSpace &colorSpace, const unsigned int stride)
+ {
+     m_image = QImage();
+-    if (!getNativeFormats().contains(format)) {
++    m_previewFormat = {};
++    if ((format == libcamera::formats::YVU420 || format == libcamera::formats::YUV420)
++        && colorSpace == libcamera::ColorSpace::Sycc && stride == static_cast<unsigned int>(size.width())
++        && size.width() % 2 == 0 && size.height() % 2 == 0) {
++        m_previewFormat = QVideoFrameFormat(size, QVideoFrameFormat::Format_YUV420P);
++        m_previewFormat.setColorSpace(QVideoFrameFormat::ColorSpace_BT601);
++        m_previewFormat.setColorRange(QVideoFrameFormat::ColorRange_Full);
++        qDebug() << "Using planar viewfinder" << m_previewFormat;
++    } else if (!getNativeFormats().contains(format)) {
+         if (const int ret = m_converter.configure(format, size, stride, colorSpace); ret < 0) {
+             return ret;
+         }
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -180,7 +180,7 @@
+      * While it would make the most sense to switch the libcamera config to StillCapture
+      * for higher quality capture it requires restarting the camera which is simply too slow
+      */
+-    void viewFinderFrame(const QImage &frame); // connect to this to get new frames
++    void viewFinderFrame(const QVideoFrame &frame);
+     void stillCaptureFrames(const QQueue<QImage> &frames); // connect to this to get captures
+ 
+     // Focus
+--- a/src/plasmacameramanager.h
++++ b/src/plasmacameramanager.h
+@@ -220,7 +220,7 @@
+     void setSettings(const Settings &settings);
+ 
+     // image processing
+-    void processViewfinderFrame(const QImage &image);
++    void processViewfinderFrame(QVideoFrame frame);
+     void processCaptureImage(const QQueue<QImage> &frames);
+     void processVideoFrame();
+     void updateFromOrientationSensor();
+@@ -268,7 +268,6 @@
+     // preview and video recording
+     PlasmaCamera *m_plasmaCamera = nullptr;
+ 
+-    QImage m_currentFrame;
+     QVideoFrame m_videoFrame;
+     QVideoSink *m_videoSink = nullptr;
+     int m_frameRecordingCount = 0;
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -109,7 +109,7 @@
+ 
+ QImage PlasmaCameraManager::currentFrame() const
+ {
+-    return m_currentFrame;
++    return m_videoFrame.toImage();
+ }
+ 
+ int PlasmaCameraManager::currentFrameRotation() const
+@@ -512,17 +512,12 @@
+     Q_EMIT isRecordingVideoChanged();
+ }
+ 
+-void PlasmaCameraManager::processViewfinderFrame(const QImage &image)
++void PlasmaCameraManager::processViewfinderFrame(QVideoFrame frame)
+ {
+-    if (image.isNull()) {
++    if (!frame.isValid()) {
+         return;
+     }
+ 
+-    m_currentFrame = image;
+-    Q_EMIT viewfinderFrameChanged();
+-
+-    QVideoFrame frame = QVideoFrame(image);
+-
+     // Do software rotation
+     // From testing, most drivers don't seem to implement hardware orientation correctly (CameraConfiguration::orientation),
+     // it either isn't supported or just crashes. So we will just use software rotation for best hardware compatibility.
+@@ -549,6 +544,7 @@
+     // Set as video frame for video recording
+     m_videoFrame = std::move(frame);
+     m_frameRecorded = false;
++    Q_EMIT viewfinderFrameChanged();
+ }
+ 
+ void PlasmaCameraManager::processCaptureImage(const QQueue<QImage> &frames)
