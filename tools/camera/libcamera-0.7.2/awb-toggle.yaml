@@ -1,0 +1,10 @@
+frames:
+  - 0:
+      AfMode: 1
+      AwbEnable: false
+  - 30:
+      AwbEnable: true
+  - 42:
+      AwbEnable: false
+  - 75:
+      AwbEnable: true

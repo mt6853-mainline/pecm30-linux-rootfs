@@ -1,0 +1,103 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -66,18 +66,40 @@
+ 		if (ae_)
+ 			expose(stats);
+ 		if (awb_ && stats.neutral >= stats.count / 12 && stats.neutral >= 32)
+-			balance(stats);
++			balance(stats, buffer->metadata().sequence);
+ 	}
+ 
+ private:
++	struct Chromaticity {
++		static constexpr unsigned int unity = 256;
++		std::array<unsigned int, 2 * unity + 1> bins{};
++
++		void add(unsigned int channel, unsigned int green, unsigned int weight)
++		{
++			unsigned int bin = (channel * unity + green / 2) / green;
++			bins[bin] += weight;
++		}
++
++		double median(unsigned int weight) const
++		{
++			unsigned int sum = 0;
++			for (unsigned int bin = unity / 2; bin < bins.size(); ++bin) {
++				sum += bins[bin];
++				if (sum * 2 >= weight)
++					return static_cast<double>(bin) / unity;
++			}
++			return 1.0;
++		}
++	};
++
+ 	struct Stats {
+ 		std::array<unsigned int, 64> histogram{};
+ 		unsigned int count = 0;
+ 		unsigned int neutral = 0;
+ 		unsigned int sum = 0;
+-		unsigned int red = 0;
+-		unsigned int green = 0;
+-		unsigned int blue = 0;
++		unsigned int weight = 0;
++		Chromaticity red;
++		Chromaticity blue;
+ 	};
+ 
+ 	bool measure(FrameBuffer *buffer, Stats &stats) const
+@@ -108,12 +130,13 @@
+ 				stats.sum += green;
+ 				unsigned int low = std::min({ first, green, second });
+ 				unsigned int high = std::max({ first, green, second });
+-				if (low < 12 || high > 900 || high > 2 * low)
++				if (!awb_ || low < 12 || green < 32 || high > 900 || high > 2 * low)
+ 					continue;
++				unsigned int weight = std::min(green, 256U);
+ 				stats.neutral++;
+-				stats.red += rggb_ ? first : second;
+-				stats.green += green;
+-				stats.blue += rggb_ ? second : first;
++				stats.weight += weight;
++				stats.red.add(rggb_ ? first : second, green, weight);
++				stats.blue.add(rggb_ ? second : first, green, weight);
+ 			}
+ 		}
+ 		return stats.count != 0;
+@@ -172,7 +195,7 @@
+ 			LOG(SimplePipeline, Warning) << "ISP5 exposure update failed";
+ 	}
+ 
+-	void balance(const Stats &stats)
++	void balance(const Stats &stats, unsigned int sequence)
+ 	{
+ 		constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
+ 		ControlList current = video_->getControls(ids);
+@@ -181,15 +204,22 @@
+ 
+ 		ControlList update(video_->controls());
+ 		for (uint32_t id : ids) {
+-			double channel = id == ids[0] ? stats.red : stats.blue;
+-			double scale = stats.green / channel;
+-			if (std::abs(scale - 1.0) < 0.035)
++			const Chromaticity &channel = id == ids[0] ? stats.red : stats.blue;
++			double ratio = channel.median(stats.weight);
++			if (std::abs(ratio - 1.0) < 0.02)
+ 				continue;
+ 			int gain = current.get(id).get<int32_t>();
+-			scale = std::clamp(std::sqrt(scale), 0.85, 1.18);
++			double scale = sequence < 15
++					     ? std::clamp(1.0 / ratio, 0.80, 1.25)
++					     : std::clamp(1.0 / std::sqrt(ratio), 0.90, 1.11);
+ 			int code = std::clamp<int>(std::lround(gain * scale), 448, 1792);
+-			if (code != gain)
+-				update.set(id, code);
++			if (code == gain)
++				continue;
++			update.set(id, code);
++			LOG(SimplePipeline, Debug) << "ISP5 AWB seq=" << sequence
++						   << " neutral=" << stats.neutral
++						   << (id == ids[0] ? " red=" : " blue=")
++						   << code;
+ 		}
+ 		if (!update.empty() && video_->setControls(&update))
+ 			LOG(SimplePipeline, Warning) << "ISP5 white balance update failed";
