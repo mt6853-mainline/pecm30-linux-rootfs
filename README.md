@@ -17,6 +17,7 @@ overlay, build scripts and hardware bring-up notes.
 - `scripts/` — build, packaging, diagnostic, verification and historical
   bring-up scripts
 - `tools/` — small helper tools (source only)
+- [Camera setup](docs/pecm30-camera-dip-20261222.md) — optional libcamera 0.7.2 patches and ISP5/DIP configuration
 - `docs/` — bring-up reports, extracted text/DTS evidence and test notes
 - `HARDWARE_STATUS.md` — current hardware matrix and known limitations
 - `source-provenance.md` — provenance and publication notes

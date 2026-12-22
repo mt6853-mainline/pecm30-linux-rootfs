@@ -1,6 +1,6 @@
 # PECM30 硬件适配状态
 
-> 最后整理：**2026-12-21**。最新细节见 [通话 App](docs/pecm30-calls-app-20261214.md)、
+> 最后整理：**2026-12-22**。最新细节见 [四摄硬件 ISP](docs/pecm30-camera-dip-20261222.md)、 [通话 App](docs/pecm30-calls-app-20261214.md)、
 > [相机计划](docs/pecm30-camera-plan-20261214.md)、
 > [IMS 语音通话实测](docs/pecm30-ims-calltest-20261214.md)、[IMS 短信实测](docs/pecm30-ims-sms-live-20261214.md)、
 > [开机自愈与自动注册](docs/pecm30-ims-boot-selfheal-autoregister-20261214.md)、
@@ -19,13 +19,18 @@
 | 电源 / 充电 / 睡眠 | USB-PD 9V/2A、电量计、SOC、RTC、按键、闪光灯、振动已实测；s2idle/deep/RTC 唤醒部分通过，**自动睡眠仍 masked，当前无 CPU cpufreq policies / cpuidle** |
 | 蜂窝 / IMS | 5G NR/LTE 驻网；开机自动 IMS 注册（含语音意向回收）；LTE/NR IMS 短信双向；VoLTE/VoNR 通话（去电/来电/接听/挂断/号码/状态）均已实测；同卡 SIM 拔插后同启动内 IMS 自动恢复已实测（双卡同时拔插时槽1 同样恢复）；**换卡未验证，普通蜂窝数据上网未验收；第二 SIM 槽基带未枚举（见下）** |
 | 通话 App | `gnome-calls 51.1` 已安装并修复启动崩溃；来电/去电/接听/挂断、来电号码显示均实测通过 |
-| 相机 | libcamera 0.7.2 + software ISP 已可用：四摄（IMX355 前、OV16A10 主、GC02M1B 单色、GC02K0 彩色）均主线 V4L2；IMX355/OV16A10 走 ISP5.0 主线 RAW，GC02 两摄走 CAMSV；四摄 GPU/CPU 预览与 raw 回归通过，Plasma Camera 四摄预览/切镜/UI 拍照（`image_0021..0024`）已实测；2026-12-19 修复 GC02 rotation 90→0 并持久化；ISP5 主线新增 AFO 自动对焦统计节点 `/dev/video4`（49×64 AFO1，10 点 VCM 扫描单峰在 DAC≈256），AFO 多缓冲以 `afo_relay` 软件中转；2026-12-21 确认 RRZO 为 **FG_BAYER10 15bpp**（前 2128×1200 stride 4000、后 1600×1200 stride 3008，私有 fourcc `pRMT`/`pBMT`），libcamera 全链路（格式/CPU+GPU debayer/SwStats/EGL）已完成并在目标机部署验证：`rrzo_primary=1` 下 IMX355/OV16A10 viewfinder 与 raw 均稳定 30 fps，GPU/CPU 60 帧、Plasma Camera 起流通过；配套 `mtk-isp5.ko` 已持久化到 `/lib/modules`；默认仍 `rrzo_primary=0`（IMGO 主路径）；前摄暗光噪声大、OV16A10/IMX355/GC02 无标定 yaml（回退 `uncalibrated.yaml`）；UI 录像可出 mp4 但 H.264 丢包/时间戳告警且无音轨（未达可用）；2026-12-21 修复 AFO 动态接入时与 AAO 并发漏写（AFO always-armed + AF_STAT 时序），全端口/动态 attach/detach 回归 fail=0，libcamera 与 Plasma Camera 在 IMGO/RRZO 两条路径复测通过；ISP5 硬件 YUV/DIP、完整 AF 闭环/闪光灯联动、AAO/AFO→IPA、高像素/录像等高级能力未完成 |
-| 未完成（无可用实现） | GNSS、相机高级能力（AF/高像素拍照/录像/ISP5 硬件 YUV 与完整 3A；ISP5 主线 RAW 已覆盖 IMX355/OV16A10，GC02 走 CAMSV+software ISP；以下为诊断模块与主线驱动打通历史：前后相机/ISP（诊断模块已打通：前/后摄 seninf+CSI2+CAMSV 收 RAW10；硬件 ISP5.0 CAM_A→IMGO 前摄 3264×1840 整帧、后摄居中 3264×1840 整帧（诊断模块+寄存器回放；AE/AWB 原型已在诊断模块内跑通，RRZO 2128×1200 已打通：17 条最小覆盖+COMBO；AF 马达 DW9718TAF 通路 + AFO 统计 + 对比度 AF 爬山 + AF 窗口/AF×AE 联动已验证）；ISP5.0 主线驱动 `mtk-isp5` 已能经 V4L2 `/dev/video1`（IMGO 3264×1840）+ `/dev/video2`（RRZO 2128×1200）双路同时收前摄 RAW10 多帧（M4-12d 2026-12-18；PM 域/时钟/DT 在 M4-12a 已补齐；仍为寄存器回放 + direct mode，无 3A/YUV/libcamera/后摄）；M4-1：前摄 IMX355 已用主线 imx355.c probe 成 subdev；M4-2d：主线 mtk-camsv V4L2 驱动可连续多帧收 RAW10（60 帧/多次 streamon-off 实测；每帧写 IMGO_FBC 0x2c=0x11 完成 base 轮转；sensor subdev `/dev/v4l-subdev0` 可调曝光/增益；M4-2e：用户态连续帧 AE 已收敛、帧完成时序已修（`work/m4-ae.c`；100 帧坏帧 0）；M4-2f：设备端拍照闭环 `m4-photo`（连续帧 AE + 亮块灰世界 AWB + 双线性去马赛克 → PNG，实测 ~0.7 s 出 3264×2448 彩照）；M4-3：后摄 OV16A10 主线 `ov16a10.c` + camsv 多 sensor 接入（4608×2992 多帧 RAW 已通，DB_EN=0 修掉多缓冲回归；M4-4：后摄 OV16A10 用户态彩色拍照闭环（AE/AWB/BGGR 去马赛克 → 4608×2992 PNG 已实测，前摄回归正常）；M4-5：后摄 AF VCM DW9718TAF 主线化（dw9719 + camsv lens，`/dev/v4l-subdev2` `focus_absolute`，锐度单调响应已实测）；M4-6：camsv 支持 RG10/BG10 双 fourcc（后摄 BG10/0x3007 实测彩照正常））；seninf/PHY/CAMSV 仍为 vendor 快照回放））、硬件视频编解码/VPU、指纹、普通蜂窝数据上网、**第二 SIM 槽（DSDS，基带 slot2 判 absent）**、多方通话/呼叫等待/呼叫转移/紧急呼叫、蓝牙 HFP 耳麦、CPU 调频/cpuidle、自动睡眠仍 masked |
-| 未验证 / 未验收 | 通话保持/恢复与连续通话稳定性、SIM 换卡/热插拔期间通话或短信/多次拔插稳定性、双卡同时插拔后跨槽切换（槽2 未枚举）、四摄长时间反复启停/切换与 GC02 实景画质（标定/噪声/AE-AWB）、重启后自然加载、触摸屏细节、磁力计校准、蜂窝移动性/长待机、Wi-Fi AP/P2P、物理按键唤醒/久睡、基础外设等 |
+| 相机 | **四摄已实测 ISP5 P1 → DIP P2 → YV12 → libcamera**。IMX355 前摄 2128×1200、OV16A10 主摄 1600×1200、GC02M1B 单色 / GC02K0 彩色各 1280×960；逐颗 180 帧预览约 30 fps、4 帧 still 请求通过。已修复局部反差异常和主摄红蓝增益错位。四摄自动曝光、三颗彩色镜头自动白平衡已部署，Plasma Camera 前摄起流确认使用硬件转换。 |
+| 未完成（无可用实现） | GNSS、相机高级能力（完整 3A/AF、全尺寸硬件处理、录像与画质标定）、硬件视频编解码/VPU、指纹、普通蜂窝数据上网、**第二 SIM 槽（DSDS，基带 slot2 判 absent）**、多方通话/呼叫等待/呼叫转移/紧急呼叫、蓝牙 HFP 耳麦、CPU 调频/cpuidle、自动睡眠仍 masked |
+| 未验证 / 未验收 | 通话保持/恢复与连续通话稳定性、SIM 换卡/热插拔期间通话或短信/多次拔插稳定性、双卡同时插拔后跨槽切换（槽2 未枚举）、四摄 P2 长稳、多场景画质、Plasma Camera 硬件路径四摄 UI 切换/保存、重启后自然加载、触摸屏细节、磁力计校准、蜂窝移动性/长待机、Wi-Fi AP/P2P、物理按键唤醒/久睡、基础外设等 |
 
 ---
 
 ## 最近更新记录（按时间倒序）
+
+**2026-12-22 四摄画质第一轮：修正 P1 局部反差、主摄色偏和 P2 暗部，启用连续测光。**
+
+- RRZO 中已有类似底片的局部反差；禁用缺少逐帧表的 LTM，按 BGGR 选择 OV16A10 像素相位，GGM3 使用独立输出曲线。1024 级灰阶无反转。
+- libcamera 在 RRZO 每五帧稀疏取样控制传感器曝光和 P1 白平衡，图像仍由 DIP 生成。四摄分别通过 180 帧预览和 4 帧 still；主摄注入欠曝、过曝后均恢复，Plasma Camera 前摄交付 103 帧。未做完整 3A、AF 或色卡标定。见[构建与实测](docs/pecm30-camera-dip-20261222.md)。
 
 **2026-12-21 相机 M4-12x：ISP5 AFO 动态接入导致 AAO 漏写修复（always-armed + AF_STAT 时序）+ 全端口与 libcamera/Plasma Camera 回归。**
 
@@ -2264,7 +2269,7 @@ Plasma、Type-C/OTG 或睡眠；见 [实机证据](docs/pecm30-usb-phy-vbus-2026
 |---|---|---|---|
 | LSM6DSM 加速度计 / 陀螺仪 | 已实测 | AP SPI2 mode 3，CS0，1 MHz；`WHO_AM_I=0x6a`；IIO `lsm6dsm_accel` / `lsm6dsm_gyro`；GPIO3/EINT3；104 Hz FIFO 中断计数 104/秒；`mount-matrix=0,1,0;1,0,0;0,0,-1`；竖屏 `normal`、左右横屏正确、平放 `face-up` | `vdd`/`vddio` 已绑到 `VIO18`，需在去 `regulator_ignore_unused` 镜像上回归 |
 | MMC5603 磁力计 | 部分实测 | AP i2c1 `0x30`；当前镜像驱动已加载（`iio:device6`）并可读，`iio-sensor-proxy` active；20 位 offset-binary + SET/RESET；硬磁圆心拟合 `(-21079.5,+118.2)` LSB，最终矩阵 `0,-1,0;1,0,0;0,0,1` 已写入驱动/DT | Z 硬磁与软铁未校准；系统 Compass 注册待复核 |
-| 相机传感器 ×4 | 已实测：四摄均主线 V4L2 + libcamera 0.7.2 + software ISP；IMX355/OV16A10 走 ISP5.0 主线 RAW，GC02M1B/GC02K0 走 CAMSV；Plasma Camera 四摄预览、切镜与 UI 拍照通过；2026-12-19 修复 GC02 rotation 90→0 并持久化；ISP5 主线新增 AAO/AFO 统计节点（`/dev/video3`/`/dev/video4`），AFO 10 点 VCM 扫描单峰；2026-12-21 完成 RRZO FG_BAYER10 15bpp 的 libcamera 全链路并实机验证（`rrzo_primary=1` 双摄 viewfinder/raw 30 fps，GPU/CPU 60 帧，Plasma Camera 起流），配套内核模块已持久化 | cam0 ov16a10 i2c2@0x36；cam1 imx355 i2c4@0x1a；cam2 gc02m1b i2c8@0x37；cam3 gc02k0 i2c4@0x37；GC02M1B 单色 1600×1200 R10、GC02K0 彩色 1600×1200 BGGR10、OV16A10/IMX355 3264×1840 RAW10；ISP5 CAM_A→IMGO 前/后摄出帧，RRZO FG_BAYER10 前 2128×1200/stride 4000、后 1600×1200/stride 3008，AAO/AFO 统计连续交付 | OV16A10/IMX355/GC02 无标定 yaml（回退 `uncalibrated.yaml`），亮/暗场景色彩、噪声、AE/AWB 质量与长稳未验收；ISP5 硬件 YUV/DIP、完整 AF 闭环/闪光灯联动、AAO/AFO→IPA 未完成；录像未完成 |
+| 相机传感器 ×4 | 已实测：四摄 ISP5 P1 IMGO/RRZO、P2 YV12、libcamera 预览及 still、稀疏测光 AE/彩色 AWB；Plasma Camera 前摄硬件预览已起流 | OV16A10 i2c2@0x36、IMX355 i2c4@0x1a、GC02M1B i2c8@0x37、GC02K0 i2c4@0x37。RRZO 输入 FG_BAYER10 15bpp，经 DMA-BUF 到 DIP；前摄 2128×1200、主摄 1600×1200、两辅摄 1280×960。AAO/AFO 已有独立统计节点 | 完整 3A/AF、镜头标定、全尺寸 P2、录像未完成；四摄 UI 保存、长稳与冷启动未验收 |
 
 ---
 
@@ -2298,7 +2303,7 @@ USB ACM/ECM 与 OTG host 路径。细节见上方时间条目和 `docs/`。
 | 功能               | 当前状态                                                         |
 | ---------------- | ------------------------------------------------------------ |
 | GNSS 定位          | 未完成                                                          |
-| 相机高级能力 | 完整 AF 自动对焦闭环（AFO 节点已实测）、闪光灯联动、高像素拍照、录像验收、ISP5 硬件 YUV/DIP 与完整硬件 3A（AAO/AFO→IPA）、RRZO 画质标定、GC02 色彩标定未完成 |
+| 相机高级能力 | 完整 AF 自动对焦闭环（AFO 节点已实测）、闪光灯联动、高像素拍照、录像验收、全尺寸 IMGO→P2、完整 3A（AAO/AFO→IPA）、RRZO 画质标定、GC02 色彩标定未完成 |
 | 硬件视频编解码 / VPU    | 未完成                                                          |
 | 指纹               | 未完成，SPI 节点不代表识别功能可用                                          |
 | 普通蜂窝数据上网         | 未形成可验收通路：bearer 空、默认路由仅 WLAN、未启用普通蜂窝承载；data-owner 协同等未完成     |
@@ -2313,7 +2318,7 @@ USB ACM/ECM 与 OTG host 路径。细节见上方时间条目和 `docs/`。
 |---|---|
 | 通话保持/恢复 | 插件已实现 131/132 状态机，未实机测 |
 | 通话稳定性 | 连续多通、通话中 LTE↔NR 切换、弱网掉话未测 |
-| 相机长稳 / 实景画质 | 四摄 libcamera GPU/CPU 预览与 raw、Plasma Camera 四摄切镜/预览/UI 拍照（`image_0021..0024`）已实测；GC02 rotation 90→0 修复并部署；RRZO FG_BAYER10 在 `rrzo_primary=1` 下双摄 viewfinder/raw 30 fps、GPU/CPU 60 帧与 Plasma Camera 起流已实测；未验收：各摄无标定 yaml 下的亮/暗场景色彩/噪声/AE-AWB、长时间反复启停/切换压力、重启后自然加载 |
+| 相机长稳 / 实景画质 | 硬件路径未验收：四摄长时间反复启停/切换、冷启动自动加载、亮暗场色彩/噪声/接缝、Plasma Camera 四摄切换和 JPEG 保存。此前四摄 UI 拍照通过的是 software ISP 路径 |
 | 触摸屏细节 | 基本操作可用；真实十指、供电周期、系统休眠与长时稳定性未验证 |
 | 磁力计 / 光感距离 | 驱动已加载可读；MMC5603 Z 硬磁/软铁未校准、系统 Compass 注册待复核；STK33502 精度未校准 |
 | 蜂窝稳定性 | 自然失网/弱覆盖/移动性、完整 SA/NSA、长待机功耗未验收；Stop 后同启动重注册受 PIT 限制需复位 |

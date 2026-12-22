@@ -14,6 +14,8 @@ English: [README.md](README.md)
 
 ## 仓库结构
 
+- [四摄硬件 ISP 构建与验证](docs/pecm30-camera-dip-20261222.md)：libcamera 0.7.2 补丁、ISP5/DIP 可选配置
+
 - `rootfs/archlinuxarm/`：设备 overlay（systemd、NetworkManager、ALSA/UCM、
   WirePlumber、USB gadget、NVRAM helper）
 - `scripts/`：构建、打包、诊断、验证与历史适配脚本
