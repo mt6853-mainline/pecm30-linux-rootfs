@@ -1,0 +1,107 @@
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -5,6 +5,7 @@
+ 
+ #include <QTimer>
+ #include <QDebug>
++#include <QElapsedTimer>
+ #include <QImage>
+ #include <QQueue>
+ #include <QMutex>
+@@ -121,7 +122,7 @@
+     int createRequests();
+ 
+     void requestComplete(libcamera::Request *request);
+-    QVideoFrame processRequestData();
++    QVideoFrame processRequestData(int &afState);
+     QVideoFrame copyYuv420(const Image &image) const;
+ 
+     bool m_error = false;
+@@ -145,6 +146,8 @@
+ 
+     // Queue of images for capturing a photo
+     QList<QVideoFrame> m_stillCaptureFrames;
++    QElapsedTimer m_captureTimer;
++    QElapsedTimer m_lastScan;
+ 
+     libcamera::Stream *m_stream{};
+     libcamera::FrameBufferAllocator *m_allocator{};
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -90,6 +90,7 @@
+ void Worker::capture()
+ {
+     m_stillCaptureFrames.clear();
++    m_captureTimer.start();
+     setMode(CaptureMode::StillImage);
+ }
+ 
+@@ -195,16 +196,30 @@
+ 
+ void Worker::processRequestDataAndEmit()
+ {
+-    const QVideoFrame frame = processRequestData();
++    int afState = -1;
++    const QVideoFrame frame = processRequestData(afState);
+     if (!frame.isValid()) {
+         return;
+     }
+ 
+     Q_EMIT viewFinderFrame(frame);
+ 
++    const bool scanning = afState == libcamera::controls::AfStateScanning;
++    if (scanning)
++        m_lastScan.start();
++
+     if (m_mode == CaptureMode::StillImage) {
++        const bool returning = afState == libcamera::controls::AfStateFailed && m_lastScan.isValid() && m_lastScan.elapsed() < 100;
++        const bool moving = scanning || returning;
++        if (moving) {
++            m_stillCaptureFrames.clear();
++            if (m_captureTimer.elapsed() < 1500)
++                return;
++        }
++        if (m_stillCaptureFrames.isEmpty())
++            qDebug() << "Still capture: AF state" << afState << "wait_ms" << m_captureTimer.elapsed() << "single" << moving;
+         m_stillCaptureFrames.append(m_previewFormat.isValid() ? frame : QVideoFrame(m_image.copy().convertToFormat(QImage::Format_RGBX8888)));
+-        if (m_stillCaptureFrames.length() == 5) {
++        if (moving || m_stillCaptureFrames.length() == 5) {
+             setMode(CaptureMode::ViewFinder);
+             Q_EMIT stillCaptureFrames(m_stillCaptureFrames);
+             m_stillCaptureFrames.clear();
+@@ -271,7 +286,7 @@
+     return frame;
+ }
+ 
+-QVideoFrame Worker::processRequestData()
++QVideoFrame Worker::processRequestData(int &afState)
+ {
+     libcamera::Request *request;
+     {
+@@ -290,6 +305,7 @@
+         return {};
+     }
+ 
++    afState = request->metadata().get(libcamera::controls::AfState).value_or(-1);
+     libcamera::FrameBuffer *buffer = request->buffers().at(m_stream);
+     Image *image = m_mappedBuffers[buffer].get();
+ 
+@@ -360,6 +376,7 @@
+     qDebug() << "stop view finder";
+     m_framePollTimer->stop();
+     m_stillCaptureFrames.clear();
++    m_lastScan.invalidate();
+ 
+     if (m_camera) {
+         // All pending requests are cancelled
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -553,6 +553,8 @@
+ 
+ static QVideoFrame averageCapture(QList<QVideoFrame> frames)
+ {
++    if (frames.size() == 1)
++        return frames.constFirst();
+     if (frames.size() != 5)
+         return {};
+ 
