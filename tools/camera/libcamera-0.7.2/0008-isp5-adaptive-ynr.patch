@@ -1,0 +1,190 @@
+--- a/include/libcamera/internal/converter/converter_v4l2_m2m.h
++++ b/include/libcamera/internal/converter/converter_v4l2_m2m.h
+@@ -74,6 +74,7 @@
+ 	std::pair<Rectangle, Rectangle> inputCropBounds() override { return inputCropBounds_; }
+ 	std::pair<Rectangle, Rectangle> inputCropBounds(const Stream *stream) override;
+ 
++	bool supportsControl(unsigned int id) const;
+ 	int applyControls(const Stream *stream, ControlList &ctrls, const V4L2Request *request = nullptr);
+ 
+ 	int allocateRequests(unsigned int count,
+--- a/src/libcamera/converter/converter_v4l2_m2m.cpp
++++ b/src/libcamera/converter/converter_v4l2_m2m.cpp
+@@ -764,6 +764,11 @@
+ 	return 0;
+ }
+ 
++bool V4L2M2MConverter::supportsControl(unsigned int id) const
++{
++	return m2m_ && m2m_->capture()->controls().count(id);
++}
++
+ /**
+  * \brief Apply controls
+  * \param[in] stream The stream on which to apply the controls
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -9,6 +9,7 @@
+ #include <libcamera/formats.h>
+ 
+ #include "libcamera/internal/camera_sensor.h"
++#include "libcamera/internal/converter/converter_v4l2_m2m.h"
+ #include "libcamera/internal/dma_buf_allocator.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
+ #include "libcamera/internal/v4l2_videodevice.h"
+@@ -33,9 +34,12 @@
+ 		return 0;
+ 	}
+ 
+-	MtkIsp5Meter(CameraSensor *sensor, V4L2VideoDevice *video)
+-		: sensor_(sensor), video_(video), period_(linesPer10ms(sensor->model()))
++	MtkIsp5Meter(CameraSensor *sensor, V4L2VideoDevice *video, Converter *converter)
++		: sensor_(sensor), video_(video), dip_(dynamic_cast<V4L2M2MConverter *>(converter)),
++		  period_(linesPer10ms(sensor->model()))
+ 	{
++		if (dip_ && !dip_->supportsControl(ynrStrength))
++			dip_ = nullptr;
+ 	}
+ 
+ 	void configure(const StreamConfiguration &input)
+@@ -48,15 +52,30 @@
+ 
+ 	void start(const ControlList *initial)
+ 	{
++		strength_ = -1;
++		candidate_ = -1;
+ 		ae_ = !initial || initial->get(controls::AeEnable).value_or(true);
+ 		awb_ = !mono_ && (!initial || initial->get(controls::AwbEnable).value_or(true));
+ 	}
+ 
+-	void process(FrameBuffer *buffer, const ControlList &controls, bool hold)
++	void process(FrameBuffer *buffer, const ControlList &controls, bool hold, const Stream *stream)
+ 	{
+ 		ae_ = controls.get(controls::AeEnable).value_or(ae_);
+ 		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
+-		if (hold || !period_ || (!ae_ && !awb_) || buffer->metadata().sequence % 5 != 1)
++		unsigned int sequence = buffer->metadata().sequence;
++		bool measureFrame = !hold && sequence % 5 == 1;
++		bool checkGain = dip_ && stream && (strength_ < 0 || sequence % 5 == 1);
++		if (!period_ || (!measureFrame && !checkGain))
++			return;
++
++		ControlList current;
++		if (checkGain || (measureFrame && ae_)) {
++			constexpr uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
++			current = sensor_->getControls(ids);
++			if (checkGain && current.contains(V4L2_CID_ANALOGUE_GAIN))
++				denoise(stream, current.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>(), sequence);
++		}
++		if (!measureFrame || (!ae_ && !awb_))
+ 			return;
+ 
+ 		Stats stats;
+@@ -64,12 +83,52 @@
+ 			return;
+ 
+ 		if (ae_)
+-			expose(stats);
++			expose(stats, current);
+ 		if (awb_ && stats.neutral >= stats.count / 12 && stats.neutral >= 32)
+ 			balance(stats, buffer->metadata().sequence);
+ 	}
+ 
+ private:
++	static constexpr uint32_t ynrStrength = V4L2_CID_USER_BASE + 0x1240;
++
++	double gainFactor(int code) const
++	{
++		if (sensor_->model() == "imx355")
++			return code < 1024 ? 1024.0 / (1024 - code) : 0.0;
++		int unity = sensor_->controls().at(V4L2_CID_ANALOGUE_GAIN).min().get<int32_t>();
++		return unity > 0 ? static_cast<double>(code) / unity : 0.0;
++	}
++
++	void denoise(const Stream *stream, int code, unsigned int sequence)
++	{
++		double gain = gainFactor(code);
++		if (gain < 1.0)
++			return;
++
++		int32_t level = 0;
++		if (gain >= (strength_ == 2 ? 4.75 : 5.5))
++			level = 2;
++		else if (gain >= (strength_ >= 1 ? 2.5 : 3.0))
++			level = 1;
++
++		bool confirmed = level == candidate_ && sequence - lastCheck_ == 5;
++		candidate_ = level;
++		lastCheck_ = sequence;
++		if (level == strength_ || (strength_ >= 0 && !confirmed))
++			return;
++
++		ControlList update;
++		update.set(ynrStrength, level);
++		if (dip_->applyControls(stream, update)) {
++			LOG(SimplePipeline, Warning) << "ISP5 YNR control unavailable";
++			dip_ = nullptr;
++			return;
++		}
++		strength_ = level;
++		LOG(SimplePipeline, Debug) << "ISP5 YNR seq=" << sequence
++					   << " gain=" << gain << " strength=" << level;
++	}
++
+ 	struct Chromaticity {
+ 		static constexpr unsigned int unity = 256;
+ 		std::array<unsigned int, 2 * unity + 1> bins{};
+@@ -142,10 +201,9 @@
+ 		return stats.count != 0;
+ 	}
+ 
+-	void expose(const Stats &stats)
++	void expose(const Stats &stats, const ControlList &current)
+ 	{
+ 		constexpr uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
+-		ControlList current = sensor_->getControls(ids);
+ 		if (!current.contains(ids[0]) || !current.contains(ids[1]))
+ 			return;
+ 
+@@ -176,7 +234,7 @@
+ 		if (std::abs(ratio - 1.0) < 0.055 && lines <= maxLines)
+ 			return;
+ 
+-		double factor = sony ? 1024.0 / (1024 - gain) : static_cast<double>(gain) / unity;
++		double factor = gainFactor(gain);
+ 		double target = std::clamp(lines * factor * ratio, double(minLines), maxLines * 8.0);
+ 		int shutter = std::min<int>(std::lround(target), maxLines);
+ 		if (shutter >= period_)
+@@ -227,6 +285,10 @@
+ 
+ 	CameraSensor *sensor_;
+ 	V4L2VideoDevice *video_;
++	V4L2M2MConverter *dip_;
++	int32_t strength_ = -1;
++	int32_t candidate_ = -1;
++	unsigned int lastCheck_ = 0;
+ 	int period_;
+ 	Size size_;
+ 	unsigned int stride_ = 0;
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -649,7 +649,7 @@
+ 	if (converter_ && converter->driver() == "mtk-dip" &&
+ 	    MtkIsp5Meter::linesPer10ms(sensor_->model()) &&
+ 	    entities_.back().entity->name() == "mtk-isp5-rrzo") {
+-		meter_.emplace(sensor_.get(), video_);
++		meter_.emplace(sensor_.get(), video_, converter_.get());
+ 		ControlInfoMap::Map autoControls;
+ 		autoControls[&controls::AeEnable] = ControlInfo(false, true, true);
+ 		if (sensor_->model() != "gc02m1b")
+@@ -1023,7 +1023,9 @@
+ 				Request *pending = conversionQueue_.front().request;
+ 				bool hold = autofocus_ && autofocus_->process(pending->controls(),
+ 									     pending->_d()->metadata());
+-				meter_->process(buffer, pending->controls(), hold);
++				const auto &outputs = conversionQueue_.front().outputs;
++				const Stream *stream = outputs.empty() ? nullptr : outputs.begin()->first;
++				meter_->process(buffer, pending->controls(), hold, stream);
+ 			}
+ 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+ 		} else {
