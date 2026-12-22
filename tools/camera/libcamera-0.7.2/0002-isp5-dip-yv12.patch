@@ -1,0 +1,140 @@
+--- a/include/linux/drm_fourcc.h
++++ b/include/linux/drm_fourcc.h
+@@ -1859,6 +1859,7 @@
+ /* MediaTek ISP5 FG_BAYER10 (2 pixels in 3 samples, 8 pixels in 15 bytes). */
+ #define DRM_FORMAT_FGBAYER10_RGGB fourcc_code('p', 'R', 'M', 'T')
+ #define DRM_FORMAT_FGBAYER10_BGGR fourcc_code('p', 'B', 'M', 'T')
++#define DRM_FORMAT_FGBAYER10_MONO fourcc_code('m', 'B', 'M', 'T')
+ 
+ #define PISP_FORMAT_MOD_COMPRESS_MODE1 fourcc_mod_code(RPI, 1)
+ #define PISP_FORMAT_MOD_COMPRESS_MODE2 fourcc_mod_code(RPI, 2)
+--- a/src/libcamera/converter/converter_v4l2_m2m.cpp
++++ b/src/libcamera/converter/converter_v4l2_m2m.cpp
+@@ -295,6 +295,9 @@
+ 		m2m_.reset();
+ 		return;
+ 	}
++
++	if (media_->driver() == "mtk-dip")
++		return;
+ 
+ 	ret = getCropBounds(m2m_->output(), inputCropBounds_.first,
+ 			    inputCropBounds_.second);
+@@ -816,6 +819,7 @@
+  * what each converter supports feature-wise.
+  */
+ static std::initializer_list<std::string> compatibles = {
++	"mtk-dip",
+ 	"mtk-mdp",
+ 	"pxp",
+ };
+--- a/src/libcamera/formats.cpp
++++ b/src/libcamera/formats.cpp
+@@ -702,6 +702,16 @@
+ 		.name = "SBGGR10_FGBAYER10",
+ 		.format = formats::SBGGR10_FGBAYER10,
+ 		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')), },
++		.bitsPerPixel = 15,
++		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
++		.packed = true,
++		.pixelsPerGroup = 8,
++		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
++	} },
++	{ formats::Y10_FGBAYER10, {
++		.name = "Y10_FGBAYER10",
++		.format = formats::Y10_FGBAYER10,
++		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('m', 'B', 'M', 'T')), },
+ 		.bitsPerPixel = 15,
+ 		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
+ 		.packed = true,
+--- a/src/libcamera/formats.yaml
++++ b/src/libcamera/formats.yaml
+@@ -159,6 +159,8 @@
+       fourcc: DRM_FORMAT_FGBAYER10_RGGB
+   - SBGGR10_FGBAYER10:
+       fourcc: DRM_FORMAT_FGBAYER10_BGGR
++  - Y10_FGBAYER10:
++      fourcc: DRM_FORMAT_FGBAYER10_MONO
+ 
+   - SRGGB12_CSI2P:
+       fourcc: DRM_FORMAT_SRGGB12
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -262,7 +262,7 @@
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
+ 	{ "mtk-camsv", {}, true },
+-	{ "mtk-isp5", {}, true },
++	{ "mtk-isp5", { { "mtk-dip", 1 } }, true },
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
+@@ -758,6 +758,15 @@
+ 				captureSizes.push_back(range.max);
+ 		}
+ 
++		if (converter_ && entities_.back().entity->name() == "mtk-isp5-rrzo") {
++			V4L2DeviceFormat actual{};
++			actual.fourcc = videoFormat.first;
++			actual.size = format.size;
++			if (video_->tryFormat(&actual) < 0 || actual.fourcc != videoFormat.first)
++				continue;
++			captureSizes = { actual.size };
++		}
++
+ 		for (const Size &captureSize : captureSizes) {
+ 			Configuration config;
+ 			config.code = code;
+@@ -767,6 +776,8 @@
+ 
+ 			if (converter_) {
+ 				config.outputFormats = converter_->formats(pixelFormat);
++				if (config.outputFormats.empty())
++					continue;
+ 				config.outputSizes = converter_->sizes(captureSize);
+ 			} else if (swIsp_) {
+ 				config.outputFormats = swIsp_->formats(pixelFormat);
+@@ -1926,6 +1937,12 @@
+ 	unsigned int numStreams = 1;
+ 
+ 	for (const auto &[name, streams] : info.converters) {
++		if (media->driver() == "mtk-isp5") {
++			MediaEntity *rrzo = media->getEntityByName("mtk-isp5-rrzo");
++			const MediaPad *sink = rrzo ? rrzo->getPadByIndex(0) : nullptr;
++			if (!sink || sink->links().empty())
++				continue;
++		}
+ 		DeviceMatch converterMatch(name);
+ 		converter_ = acquireMediaDevice(enumerator, converterMatch);
+ 		if (converter_) {
+@@ -1934,17 +1951,16 @@
+ 		}
+ 	}
+ 
+-	if (info.swIspEnabled) {
++	if (info.swIspEnabled && !converter_) {
+ 		/*
+ 		 * When the software ISP is enabled, the simple pipeline handler
+ 		 * exposes the raw stream, giving a total of two streams. This
+ 		 * is mutually exclusive with the presence of a converter.
+ 		 */
+-		ASSERT(!converter_);
+ 		numStreams = 2;
+ 	}
+ 
+-	swIspEnabled_ = info.swIspEnabled;
++	swIspEnabled_ = info.swIspEnabled && !converter_;
+ 	const GlobalConfiguration &configuration = cameraManager()->_d()->configuration();
+ 	for (const ValueNode &entry :
+ 	     configuration.configuration()["pipelines"]["simple"]["supported_devices"]
+--- a/src/libcamera/v4l2_pixelformat.cpp
++++ b/src/libcamera/v4l2_pixelformat.cpp
+@@ -173,6 +173,8 @@
+ 		{ formats::SRGGB10_FGBAYER10, "10-bit Bayer RGRG/GBGB FG_BAYER10 packed" } },
+ 	{ V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')),
+ 		{ formats::SBGGR10_FGBAYER10, "10-bit Bayer BGBG/GRGR FG_BAYER10 packed" } },
++	{ V4L2PixelFormat(v4l2_fourcc('m', 'B', 'M', 'T')),
++		{ formats::Y10_FGBAYER10, "10-bit monochrome FG_BAYER10 packed" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SBGGR12),
+ 		{ formats::SBGGR12, "12-bit Bayer BGBG/GRGR" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SGBRG12),
