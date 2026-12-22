@@ -1,0 +1,19 @@
+frames:
+  - 0:
+      AfMode: 1
+  - 18:
+      AfTrigger: 0
+  - 24:
+      AfTrigger: 1
+  - 32:
+      AfTrigger: 0
+  - 92:
+      AfMode: 2
+  - 96:
+      AfPause: 0
+  - 108:
+      AfPause: 2
+  - 112:
+      AfPause: 1
+  - 170:
+      AfPause: 2

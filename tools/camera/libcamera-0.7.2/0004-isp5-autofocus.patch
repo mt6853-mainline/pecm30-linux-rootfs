@@ -1,0 +1,388 @@
+--- /dev/null
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -0,0 +1,305 @@
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <vector>
++
++#include <libcamera/base/utils.h>
++#include <libcamera/control_ids.h>
++
++#include "libcamera/internal/camera_lens.h"
++#include "libcamera/internal/dma_buf_allocator.h"
++#include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/v4l2_videodevice.h"
++
++namespace libcamera {
++
++LOG_DECLARE_CATEGORY(SimplePipeline)
++
++class MtkIsp5Af
++{
++public:
++	MtkIsp5Af(CameraLens *lens, const MediaEntity *entity, ControlInfoMap::Map &info)
++		: lens_(lens), afo_(entity)
++	{
++		const ControlValue modes[] = { controls::AfModeAuto, controls::AfModeContinuous };
++		info[&controls::AfMode] = ControlInfo(modes, controls::AfModeContinuous);
++		info[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
++		info[&controls::AfPause] = ControlInfo(controls::AfPauseValues);
++		afo_.bufferReady.connect(this, &MtkIsp5Af::statsReady);
++	}
++
++	void start(const ControlList *initial)
++	{
++		state_ = controls::AfStateIdle;
++		mode_ = -1;
++		score_ = 0;
++		warmup_ = 15;
++		if (!startStats()) {
++			LOG(SimplePipeline, Warning) << "ISP5 AF statistics unavailable";
++			stop();
++			state_ = controls::AfStateFailed;
++			return;
++		}
++		running_ = true;
++		if (initial)
++			apply(*initial);
++		else
++			apply(ControlList{});
++	}
++
++	void stop()
++	{
++		running_ = false;
++		if (afo_.isOpen()) {
++			afo_.streamOff();
++			afo_.releaseBuffers();
++			afo_.close();
++		}
++		buffers_.clear();
++	}
++
++	bool process(const ControlList &request, ControlList &metadata)
++	{
++		if (running_) {
++			apply(request);
++			if (warmup_)
++				--warmup_;
++			if (scanning() && ++elapsed_ > 90)
++				finish(false);
++			metadata.set(controls::AfMode, mode_);
++			metadata.set(controls::AfPauseState, pause_);
++			metadata.set(controls::FocusFoM, score_);
++		}
++		metadata.set(controls::AfState, state_);
++		return running_ && scanning() && !warmup_;
++	}
++
++private:
++	static constexpr int minDac = 160;
++	static constexpr int maxDac = 544;
++	static constexpr unsigned int pitch = 4704;
++	static constexpr unsigned int rows = 65;
++
++	bool startStats()
++	{
++		V4L2DeviceFormat format;
++		if (afo_.open() || afo_.getFormat(&format) ||
++		    format.fourcc != V4L2PixelFormat(v4l2_fourcc('A', 'F', 'O', '1')) ||
++		    format.size != Size(49, rows) || format.planes[0].bpl != pitch ||
++		    format.planes[0].size < pitch * rows ||
++		    afo_.allocateBuffers(4, &buffers_) < 0)
++			return false;
++
++		for (const auto &buffer : buffers_) {
++			if (afo_.queueBuffer(buffer.get()))
++				return false;
++		}
++		return !afo_.streamOn();
++	}
++
++	static int contrast(FrameBuffer *buffer)
++	{
++		if (buffer->planes().size() != 1 ||
++		    buffer->metadata().planes()[0].bytesused < pitch * rows)
++			return 0;
++		DmaSyncer sync(buffer->planes()[0].fd, DmaSyncer::SyncType::Read);
++		MappedFrameBuffer map(buffer, MappedFrameBuffer::MapFlag::Read);
++		if (!map.isValid() || map.planes()[0].size() < pitch * rows)
++			return 0;
++
++		uint64_t total = 0;
++		for (unsigned int row = 0; row < rows; ++row) {
++			const uint8_t *line = map.planes()[0].data() + row * pitch;
++			for (unsigned int col = 0; col < 49; ++col) {
++				uint32_t value;
++				std::memcpy(&value, line + col * 48 + 4, sizeof(value));
++				bool center = row >= 16 && row < 49 && col >= 12 && col < 37;
++				total += uint64_t(value) * (center ? 4 : 1);
++			}
++		}
++		return std::min<uint64_t>(total, INT32_MAX);
++	}
++
++	bool scanning() const
++	{
++		return state_ == controls::AfStateScanning && pause_ != controls::AfPauseStatePaused;
++	}
++
++	void apply(const ControlList &request)
++	{
++		int mode = request.get(controls::AfMode).value_or(mode_ < 0 ? controls::AfModeContinuous : mode_);
++		if (mode != mode_) {
++			mode_ = mode;
++			pause_ = controls::AfPauseStateRunning;
++			state_ = controls::AfStateIdle;
++			if (mode_ == controls::AfModeContinuous)
++				begin();
++		}
++
++		if (mode_ == controls::AfModeAuto) {
++			auto trigger = request.get(controls::AfTrigger);
++			if (trigger == controls::AfTriggerStart && !scanning())
++				begin();
++			else if (trigger == controls::AfTriggerCancel && scanning())
++				state_ = controls::AfStateIdle;
++			return;
++		}
++
++		auto pause = request.get(controls::AfPause);
++		if (pause == controls::AfPauseImmediate)
++			pause_ = controls::AfPauseStatePaused;
++		else if (pause == controls::AfPauseDeferred)
++			pause_ = scanning() ? controls::AfPauseStatePausing : controls::AfPauseStatePaused;
++		else if (pause == controls::AfPauseResume)
++			pause_ = controls::AfPauseStateRunning;
++	}
++
++	void begin()
++	{
++		state_ = controls::AfStateScanning;
++		elapsed_ = 0;
++		verifying_ = false;
++		fineCenter_ = 0;
++		points_.clear();
++		move(lastGood_);
++	}
++
++	void move(int position)
++	{
++		if (lens_->setFocusPosition(position)) {
++			LOG(SimplePipeline, Warning) << "ISP5 AF lens write failed";
++			state_ = controls::AfStateFailed;
++			return;
++		}
++		position_ = position;
++		ready_ = utils::clock::now() + std::chrono::milliseconds(75);
++		first_ = -1;
++	}
++
++	void finish(bool success)
++	{
++		if (success)
++			lastGood_ = position_;
++		else if (position_ != lastGood_)
++			move(lastGood_);
++
++		state_ = success ? controls::AfStateFocused : controls::AfStateFailed;
++		if (pause_ == controls::AfPauseStatePausing)
++			pause_ = controls::AfPauseStatePaused;
++		reference_ = score_;
++		cooldown_ = 60;
++		changed_ = 0;
++		LOG(SimplePipeline, Debug) << "ISP5 AF " << (success ? "locked" : "failed")
++					   << " dac=" << position_ << " score=" << score_;
++	}
++
++	void sample(int score)
++	{
++		LOG(SimplePipeline, Debug) << "ISP5 AF sample dac=" << position_ << " score=" << score;
++		if (verifying_) {
++			finish(score >= points_.at(position_) * 0.75);
++			return;
++		}
++
++		points_[position_] = score;
++		int best = lastGood_;
++		int worst = points_.at(best);
++		for (auto [position, value] : points_) {
++			if (value > points_.at(best))
++				best = position;
++			worst = std::min(worst, value);
++		}
++		if (!fineCenter_) {
++			if (probe(best, 48))
++				return;
++			if (points_.at(best) < 4096 || points_.at(best) < 1.25 * worst) {
++				finish(false);
++				return;
++			}
++			fineCenter_ = best;
++		}
++		if (probe(fineCenter_, 16))
++			return;
++		verifying_ = true;
++		move(best);
++	}
++
++	bool probe(int center, int step)
++	{
++		for (int next : { center - step, center + step }) {
++			if (next >= minDac && next <= maxDac && !points_.count(next)) {
++				move(next);
++				return true;
++			}
++		}
++		return false;
++	}
++
++	void statsReady(FrameBuffer *buffer)
++	{
++		if (!running_ || buffer->metadata().status == FrameMetadata::FrameCancelled)
++			return;
++
++		bool valid = buffer->metadata().status == FrameMetadata::FrameSuccess;
++		auto timestamp = std::chrono::nanoseconds(buffer->metadata().timestamp);
++		if (valid)
++			score_ = contrast(buffer);
++		if (afo_.queueBuffer(buffer)) {
++			finish(false);
++			running_ = false;
++			return;
++		}
++		if (!valid || warmup_ || pause_ == controls::AfPauseStatePaused)
++			return;
++
++		if (scanning()) {
++			if (timestamp < ready_.time_since_epoch())
++				return;
++			if (first_ < 0)
++				first_ = score_;
++			else
++				sample((int64_t(first_) + score_) / 2);
++			return;
++		}
++
++		if (mode_ != controls::AfModeContinuous)
++			return;
++		if (cooldown_) {
++			--cooldown_;
++			return;
++		}
++		bool lost = state_ == controls::AfStateFocused && score_ < reference_ * 0.55;
++		bool recovered = state_ == controls::AfStateFailed &&
++				 score_ > std::max(8192.0, reference_ * 1.8);
++		changed_ = lost || recovered ? changed_ + 1 : 0;
++		if (changed_ >= 12)
++			begin();
++	}
++
++	CameraLens *lens_;
++	V4L2VideoDevice afo_;
++	std::vector<std::unique_ptr<FrameBuffer>> buffers_;
++	std::map<int, int> points_;
++	utils::time_point ready_;
++	bool running_ = false;
++	bool verifying_ = false;
++	int mode_ = -1;
++	int state_ = controls::AfStateIdle;
++	int pause_ = controls::AfPauseStateRunning;
++	int lastGood_ = 304;
++	int position_ = 0;
++	int fineCenter_ = 0;
++	int first_ = -1;
++	int score_ = 0;
++	int reference_ = 0;
++	unsigned int elapsed_ = 0;
++	unsigned int warmup_ = 0;
++	unsigned int cooldown_ = 0;
++	unsigned int changed_ = 0;
++};
++
++}
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -52,11 +52,11 @@
+ 		awb_ = !mono_ && (!initial || initial->get(controls::AwbEnable).value_or(true));
+ 	}
+ 
+-	void process(FrameBuffer *buffer, const ControlList &controls)
++	void process(FrameBuffer *buffer, const ControlList &controls, bool hold)
+ 	{
+ 		ae_ = controls.get(controls::AeEnable).value_or(ae_);
+ 		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
+-		if (!period_ || (!ae_ && !awb_) || buffer->metadata().sequence % 5 != 1)
++		if (hold || !period_ || (!ae_ && !awb_) || buffer->metadata().sequence % 5 != 1)
+ 			return;
+ 
+ 		Stats stats;
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -49,6 +49,7 @@
+ #include "libcamera/internal/v4l2_videodevice.h"
+ 
+ #include "mtk_isp5.h"
++#include "mtk_isp5_af.h"
+ 
+ namespace libcamera {
+ 
+@@ -371,6 +372,7 @@
+ 
+ 	std::unique_ptr<Converter> converter_;
+ 	std::optional<MtkIsp5Meter> meter_;
++	std::optional<MtkIsp5Af> autofocus_;
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
+ 	SimpleFrames frameInfo_;
+ 
+@@ -652,6 +654,12 @@
+ 		autoControls[&controls::AeEnable] = ControlInfo(false, true, true);
+ 		if (sensor_->model() != "gc02m1b")
+ 			autoControls[&controls::AwbEnable] = ControlInfo(false, true, true);
++		if (sensor_->model() == "ov16a10" && sensor_->focusLens() &&
++		    sensor_->focusLens()->model() == "dw9719") {
++			MediaEntity *afo = entities_.back().entity->device()->getEntityByName("mtk-isp5-afo");
++			if (afo)
++				autofocus_.emplace(sensor_->focusLens(), afo, autoControls);
++		}
+ 		controlInfo_ = ControlInfoMap(std::move(autoControls), controls::controls);
+ 	}
+ 
+@@ -1008,8 +1016,12 @@
+ 		}
+ 
+ 		if (converter_) {
+-			if (meter_)
+-				meter_->process(buffer, conversionQueue_.front().request->controls());
++			if (meter_) {
++				Request *pending = conversionQueue_.front().request;
++				bool hold = autofocus_ && autofocus_->process(pending->controls(),
++									     pending->_d()->metadata());
++				meter_->process(buffer, pending->controls(), hold);
++			}
+ 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+ 		} else {
+ 			/*
+@@ -1783,6 +1795,8 @@
+ 		if (!data->rawStream_)
+ 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+ 				video->queueBuffer(buffer.get());
++		if (data->autofocus_)
++			data->autofocus_->start(controls);
+ 	}
+ 
+ 	return 0;
+@@ -1801,6 +1815,8 @@
+ 	}
+ 
+ 	if (data->useConversion_) {
++		if (data->autofocus_)
++			data->autofocus_->stop();
+ 		if (data->converter_)
+ 			data->converter_->stop();
+ 		else if (data->swIsp_)
