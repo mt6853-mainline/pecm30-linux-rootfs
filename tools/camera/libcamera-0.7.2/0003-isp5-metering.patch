@@ -1,0 +1,297 @@
+--- /dev/null
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -0,0 +1,209 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstring>
++
++#include <libcamera/control_ids.h>
++#include <libcamera/formats.h>
++
++#include "libcamera/internal/camera_sensor.h"
++#include "libcamera/internal/dma_buf_allocator.h"
++#include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/v4l2_videodevice.h"
++
++namespace libcamera {
++
++LOG_DECLARE_CATEGORY(SimplePipeline)
++
++class MtkIsp5Meter
++{
++public:
++	static unsigned int linesPer10ms(const std::string &model)
++	{
++		if (model == "imx355")
++			return 575;
++		if (model == "ov16a10")
++			return 1176;
++		if (model == "gc02k0")
++			return 380;
++		if (model == "gc02m1b")
++			return 386;
++		return 0;
++	}
++
++	MtkIsp5Meter(CameraSensor *sensor, V4L2VideoDevice *video)
++		: sensor_(sensor), video_(video), period_(linesPer10ms(sensor->model()))
++	{
++	}
++
++	void configure(const StreamConfiguration &input)
++	{
++		size_ = input.size;
++		stride_ = input.stride;
++		rggb_ = input.pixelFormat == formats::SRGGB10_FGBAYER10;
++		mono_ = input.pixelFormat == formats::Y10_FGBAYER10;
++	}
++
++	void start(const ControlList *initial)
++	{
++		ae_ = !initial || initial->get(controls::AeEnable).value_or(true);
++		awb_ = !mono_ && (!initial || initial->get(controls::AwbEnable).value_or(true));
++	}
++
++	void process(FrameBuffer *buffer, const ControlList &controls)
++	{
++		ae_ = controls.get(controls::AeEnable).value_or(ae_);
++		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
++		if (!period_ || (!ae_ && !awb_) || buffer->metadata().sequence % 5 != 1)
++			return;
++
++		Stats stats;
++		if (!measure(buffer, stats))
++			return;
++
++		if (ae_)
++			expose(stats);
++		if (awb_ && stats.neutral >= stats.count / 12 && stats.neutral >= 32)
++			balance(stats);
++	}
++
++private:
++	struct Stats {
++		std::array<unsigned int, 64> histogram{};
++		unsigned int count = 0;
++		unsigned int neutral = 0;
++		unsigned int sum = 0;
++		unsigned int red = 0;
++		unsigned int green = 0;
++		unsigned int blue = 0;
++	};
++
++	bool measure(FrameBuffer *buffer, Stats &stats) const
++	{
++		if (buffer->planes().size() != 1 || size_.width < 32 || size_.height < 32 ||
++		    stride_ < size_.width * 15 / 8)
++			return false;
++
++		DmaSyncer sync(buffer->planes()[0].fd, DmaSyncer::SyncType::Read);
++		MappedFrameBuffer mapping(buffer, MappedFrameBuffer::MapFlag::Read);
++		if (!mapping.isValid() || mapping.planes()[0].size() < stride_ * size_.height)
++			return false;
++
++		const uint8_t *base = mapping.planes()[0].data();
++		for (unsigned int row = 12; row + 1 < size_.height; row += 24) {
++			for (unsigned int col = 16; col + 8 <= size_.width; col += 32) {
++				const uint8_t *pair = base + row * stride_ + col / 8 * 15;
++				uint32_t even, odd;
++				std::memcpy(&even, pair, sizeof(even));
++				std::memcpy(&odd, pair + stride_, sizeof(odd));
++				unsigned int first = even & 1023;
++				unsigned int second = (odd >> 10) & 1023;
++				unsigned int green = (((even >> 10) & 1023) + ((even >> 20) & 1023) +
++						      (odd & 1023) + ((odd >> 20) & 1023)) / 4;
++
++				stats.histogram[green >> 4]++;
++				stats.count++;
++				stats.sum += green;
++				unsigned int low = std::min({ first, green, second });
++				unsigned int high = std::max({ first, green, second });
++				if (low < 12 || high > 900 || high > 2 * low)
++					continue;
++				stats.neutral++;
++				stats.red += rggb_ ? first : second;
++				stats.green += green;
++				stats.blue += rggb_ ? second : first;
++			}
++		}
++		return stats.count != 0;
++	}
++
++	void expose(const Stats &stats)
++	{
++		constexpr uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
++		ControlList current = sensor_->getControls(ids);
++		if (!current.contains(ids[0]) || !current.contains(ids[1]))
++			return;
++
++		unsigned int tail = 0;
++		int bin = 63;
++		for (; bin > 0; --bin) {
++			tail += stats.histogram[bin];
++			if (tail * 100 >= stats.count * 3)
++				break;
++		}
++		double mean = static_cast<double>(stats.sum) / stats.count;
++		double ratio = std::min(195.0 / std::max(1.0, mean), 880.0 / (16 * bin + 8));
++		ratio = std::clamp(std::pow(ratio, 0.75), 0.4, 2.5);
++
++		int lines = current.get(ids[0]).get<int32_t>();
++		int gain = current.get(ids[1]).get<int32_t>();
++		const ControlInfoMap &limits = sensor_->controls();
++		const bool sony = sensor_->model() == "imx355";
++		int unity = limits.at(ids[1]).min().get<int32_t>();
++		int maxGain = limits.at(ids[1]).max().get<int32_t>();
++		int minLines = limits.at(ids[0]).min().get<int32_t>();
++		int maxLines = limits.at(ids[0]).max().get<int32_t>();
++		if (sensor_->model() == "gc02k0" || sensor_->model() == "gc02m1b")
++			maxLines = std::min(maxLines, 1200);
++		if ((!sony && unity <= 0) || (sony && gain >= 1024) ||
++		    minLines < 1 || maxLines < minLines)
++			return;
++		if (std::abs(ratio - 1.0) < 0.055 && lines <= maxLines)
++			return;
++
++		double factor = sony ? 1024.0 / (1024 - gain) : static_cast<double>(gain) / unity;
++		double target = std::clamp(lines * factor * ratio, double(minLines), maxLines * 8.0);
++		int shutter = std::min<int>(std::lround(target), maxLines);
++		if (shutter >= period_)
++			shutter -= shutter % period_;
++		factor = std::clamp(target / shutter, 1.0, 8.0);
++		int code = std::lround(sony ? 1024 - 1024 / factor : unity * factor);
++		code = std::clamp(code, unity, maxGain);
++		if (shutter == lines && code == gain)
++			return;
++		ControlList update(limits);
++		update.set(ids[0], shutter);
++		update.set(ids[1], code);
++		LOG(SimplePipeline, Debug) << "ISP5 AE mean=" << mean << " p97=" << bin * 16
++					   << " lines=" << shutter << " gain=" << code;
++		if (sensor_->setControls(&update))
++			LOG(SimplePipeline, Warning) << "ISP5 exposure update failed";
++	}
++
++	void balance(const Stats &stats)
++	{
++		constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
++		ControlList current = video_->getControls(ids);
++		if (!current.contains(ids[0]) || !current.contains(ids[1]))
++			return;
++
++		ControlList update(video_->controls());
++		for (uint32_t id : ids) {
++			double channel = id == ids[0] ? stats.red : stats.blue;
++			double scale = stats.green / channel;
++			if (std::abs(scale - 1.0) < 0.035)
++				continue;
++			int gain = current.get(id).get<int32_t>();
++			scale = std::clamp(std::sqrt(scale), 0.85, 1.18);
++			int code = std::clamp<int>(std::lround(gain * scale), 448, 1792);
++			if (code != gain)
++				update.set(id, code);
++		}
++		if (!update.empty() && video_->setControls(&update))
++			LOG(SimplePipeline, Warning) << "ISP5 white balance update failed";
++	}
++
++	CameraSensor *sensor_;
++	V4L2VideoDevice *video_;
++	int period_;
++	Size size_;
++	unsigned int stride_ = 0;
++	bool rggb_ = false;
++	bool mono_ = false;
++	bool ae_ = true;
++	bool awb_ = false;
++};
++
++}
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -47,6 +47,8 @@
+ #include "libcamera/internal/software_isp/software_isp.h"
+ #include "libcamera/internal/v4l2_subdevice.h"
+ #include "libcamera/internal/v4l2_videodevice.h"
++
++#include "mtk_isp5.h"
+ 
+ namespace libcamera {
+ 
+@@ -368,6 +370,7 @@
+ 	bool useConversion_;
+ 
+ 	std::unique_ptr<Converter> converter_;
++	std::optional<MtkIsp5Meter> meter_;
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
+ 	SimpleFrames frameInfo_;
+ 
+@@ -641,6 +644,16 @@
+ 
+ 	video_ = pipe->video(entities_.back().entity);
+ 	ASSERT(video_);
++	if (converter_ && converter->driver() == "mtk-dip" &&
++	    MtkIsp5Meter::linesPer10ms(sensor_->model()) &&
++	    entities_.back().entity->name() == "mtk-isp5-rrzo") {
++		meter_.emplace(sensor_.get(), video_);
++		ControlInfoMap::Map autoControls;
++		autoControls[&controls::AeEnable] = ControlInfo(false, true, true);
++		if (sensor_->model() != "gc02m1b")
++			autoControls[&controls::AwbEnable] = ControlInfo(false, true, true);
++		controlInfo_ = ControlInfoMap(std::move(autoControls), controls::controls);
++	}
+ 
+ 	/*
+ 	 * Setup links first as some subdev drivers take active links into
+@@ -994,9 +1007,11 @@
+ 			return;
+ 		}
+ 
+-		if (converter_)
++		if (converter_) {
++			if (meter_)
++				meter_->process(buffer, conversionQueue_.front().request->controls());
+ 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+-		else
++		} else {
+ 			/*
+ 			 * request->sequence() cannot be retrieved from `buffer' inside
+ 			 * queueBuffers because unique_ptr's make buffer->request() invalid
+@@ -1004,6 +1019,7 @@
+ 			 */
+ 			swIsp_->queueBuffers(request->sequence(), buffer,
+ 					     conversionQueue_.front().outputs);
++		}
+ 
+ 		conversionQueue_.pop();
+ 		return;
+@@ -1666,6 +1682,8 @@
+ 	inputCfg.bufferCount = kNumInternalBuffers;
+ 
+ 	if (data->converter_) {
++		if (data->meter_)
++			data->meter_->configure(inputCfg);
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
+@@ -1692,7 +1710,7 @@
+ 		return data->video_->exportBuffers(count, buffers);
+ }
+ 
+-int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
++int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+@@ -1730,6 +1748,8 @@
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
++	if (data->meter_)
++		data->meter_->start(controls);
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+ 		if (ret) {
