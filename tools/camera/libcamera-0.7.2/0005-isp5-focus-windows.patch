@@ -1,0 +1,232 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5_af.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -9,6 +9,7 @@
+ 
+ #include <libcamera/base/utils.h>
+ #include <libcamera/control_ids.h>
++#include <libcamera/property_ids.h>
+ 
+ #include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/dma_buf_allocator.h"
+@@ -22,7 +23,8 @@
+ class MtkIsp5Af
+ {
+ public:
+-	MtkIsp5Af(CameraLens *lens, const MediaEntity *entity, ControlInfoMap::Map &info)
++	MtkIsp5Af(CameraLens *lens, const MediaEntity *entity, ControlInfoMap::Map &info,
++		  const ControlList &properties)
+ 		: lens_(lens), afo_(entity)
+ 	{
+ 		const ControlValue modes[] = { controls::AfModeAuto, controls::AfModeContinuous };
+@@ -30,12 +32,41 @@
+ 		info[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
+ 		info[&controls::AfPause] = ControlInfo(controls::AfPauseValues);
+ 		afo_.bufferReady.connect(this, &MtkIsp5Af::statsReady);
++
++		auto areas = properties.get(properties::PixelArrayActiveAreas);
++		if (!areas || areas->empty() || afo_.open())
++			return;
++
++		Rectangle bounds, grid;
++		bool valid = !afo_.getSelection(V4L2_SEL_TGT_CROP_BOUNDS, &bounds) &&
++			     !afo_.getSelection(V4L2_SEL_TGT_CROP, &grid);
++		afo_.close();
++		Rectangle active((*areas)[0].size());
++		if (!valid || !grid.width || !grid.height ||
++		    bounds.boundedTo(active) != bounds || grid.boundedTo(bounds) != grid)
++			return;
++
++		crop_ = bounds.size().centeredTo(active.center());
++		grid_ = grid.translatedBy(crop_.topLeft());
++		info[&controls::AfMetering] = ControlInfo(controls::AfMeteringValues);
++		info[&controls::AfWindows] = ControlInfo(Rectangle{}, crop_,
++							Span<const Rectangle, 1>{ { Rectangle{} } });
++	}
++
++	const Rectangle &crop() const
++	{
++		return crop_;
+ 	}
+ 
+ 	void start(const ControlList *initial)
+ 	{
+ 		state_ = controls::AfStateIdle;
+ 		mode_ = -1;
++		metering_ = controls::AfMeteringAuto;
++		window_ = {};
++		blocks_ = {};
++		windowRequested_ = false;
++		rescan_ = false;
+ 		score_ = 0;
+ 		warmup_ = 15;
+ 		if (!startStats()) {
+@@ -71,6 +102,10 @@
+ 			if (scanning() && ++elapsed_ > 90)
+ 				finish(false);
+ 			metadata.set(controls::AfMode, mode_);
++			if (!crop_.isNull()) {
++				metadata.set(controls::AfMetering, metering_);
++				metadata.set(controls::AfWindows, { window_ });
++			}
+ 			metadata.set(controls::AfPauseState, pause_);
+ 			metadata.set(controls::FocusFoM, score_);
+ 		}
+@@ -101,7 +136,7 @@
+ 		return !afo_.streamOn();
+ 	}
+ 
+-	static int contrast(FrameBuffer *buffer)
++	int contrast(FrameBuffer *buffer) const
+ 	{
+ 		if (buffer->planes().size() != 1 ||
+ 		    buffer->metadata().planes()[0].bytesused < pitch * rows)
+@@ -111,14 +146,16 @@
+ 		if (!map.isValid() || map.planes()[0].size() < pitch * rows)
+ 			return 0;
+ 
++		const bool targeted = !blocks_.isNull();
++		Rectangle region = targeted ? blocks_ : Rectangle(0, 0, 49, rows);
+ 		uint64_t total = 0;
+-		for (unsigned int row = 0; row < rows; ++row) {
++		for (unsigned int row = region.y; row < region.y + region.height; ++row) {
+ 			const uint8_t *line = map.planes()[0].data() + row * pitch;
+-			for (unsigned int col = 0; col < 49; ++col) {
++			for (unsigned int col = region.x; col < region.x + region.width; ++col) {
+ 				uint32_t value;
+ 				std::memcpy(&value, line + col * 48 + 4, sizeof(value));
+ 				bool center = row >= 16 && row < 49 && col >= 12 && col < 37;
+-				total += uint64_t(value) * (center ? 4 : 1);
++				total += uint64_t(value) * (!targeted && center ? 4 : 1);
+ 			}
+ 		}
+ 		return std::min<uint64_t>(total, INT32_MAX);
+@@ -129,33 +166,87 @@
+ 		return state_ == controls::AfStateScanning && pause_ != controls::AfPauseStatePaused;
+ 	}
+ 
++	bool setWindow(const ControlList &request)
++	{
++		if (crop_.isNull())
++			return false;
++
++		auto windows = request.get(controls::AfWindows);
++		auto metering = request.get(controls::AfMetering);
++		bool retry = windows && !windowRequested_ && state_ == controls::AfStateFailed;
++		windowRequested_ = windows.has_value();
++		if (!windows && !metering)
++			return false;
++
++		if (windows) {
++			window_ = {};
++			for (const Rectangle &rect : *windows) {
++				int left = std::max(rect.x, grid_.x);
++				int top = std::max(rect.y, grid_.y);
++				int right = std::min<int64_t>(int64_t(rect.x) + rect.width,
++							      int64_t(grid_.x) + grid_.width);
++				int bottom = std::min<int64_t>(int64_t(rect.y) + rect.height,
++							       int64_t(grid_.y) + grid_.height);
++				if (right <= left || bottom <= top)
++					continue;
++
++				window_ = Rectangle(left, top, right - left, bottom - top);
++				break;
++			}
++		}
++		metering_ = metering.value_or(metering_);
++		Rectangle next;
++		if (metering_ == controls::AfMeteringWindows && !window_.isNull()) {
++			unsigned int left = window_.x - grid_.x;
++			unsigned int top = window_.y - grid_.y;
++			unsigned int right = ((left + window_.width) * 49 + grid_.width - 1) / grid_.width;
++			unsigned int bottom = ((top + window_.height) * rows + grid_.height - 1) / grid_.height;
++			left = left * 49 / grid_.width;
++			top = top * rows / grid_.height;
++			next = Rectangle(left, top, right - left, bottom - top);
++		}
++		if (next == blocks_)
++			return retry && !next.isNull();
++		blocks_ = next;
++		LOG(SimplePipeline, Debug) << "ISP5 AF window " << window_ << " blocks " << blocks_;
++		return true;
++	}
++
+ 	void apply(const ControlList &request)
+ 	{
++		bool changed = setWindow(request);
+ 		int mode = request.get(controls::AfMode).value_or(mode_ < 0 ? controls::AfModeContinuous : mode_);
+ 		if (mode != mode_) {
+ 			mode_ = mode;
+ 			pause_ = controls::AfPauseStateRunning;
+ 			state_ = controls::AfStateIdle;
+-			if (mode_ == controls::AfModeContinuous)
+-				begin();
++			rescan_ = false;
++			changed = true;
+ 		}
+ 
+ 		if (mode_ == controls::AfModeAuto) {
+ 			auto trigger = request.get(controls::AfTrigger);
+-			if (trigger == controls::AfTriggerStart && !scanning())
+-				begin();
+-			else if (trigger == controls::AfTriggerCancel && scanning())
++			if (trigger == controls::AfTriggerCancel && scanning())
+ 				state_ = controls::AfStateIdle;
++			else if ((trigger == controls::AfTriggerStart && !scanning()) ||
++				 (changed && scanning()))
++				begin();
+ 			return;
+ 		}
+ 
+ 		auto pause = request.get(controls::AfPause);
+ 		if (pause == controls::AfPauseImmediate)
+ 			pause_ = controls::AfPauseStatePaused;
+-		else if (pause == controls::AfPauseDeferred)
+-			pause_ = scanning() ? controls::AfPauseStatePausing : controls::AfPauseStatePaused;
+ 		else if (pause == controls::AfPauseResume)
+ 			pause_ = controls::AfPauseStateRunning;
++
++		rescan_ |= changed;
++		if (rescan_ && pause_ != controls::AfPauseStatePaused) {
++			rescan_ = false;
++			begin();
++		}
++		if (pause == controls::AfPauseDeferred)
++			pause_ = scanning() ? controls::AfPauseStatePausing : controls::AfPauseStatePaused;
+ 	}
+ 
+ 	void begin()
+@@ -282,6 +373,13 @@
+ 
+ 	CameraLens *lens_;
+ 	V4L2VideoDevice afo_;
++	Rectangle crop_;
++	Rectangle grid_;
++	Rectangle window_;
++	Rectangle blocks_;
++	bool windowRequested_ = false;
++	bool rescan_ = false;
++	int metering_ = controls::AfMeteringAuto;
+ 	std::vector<std::unique_ptr<FrameBuffer>> buffers_;
+ 	std::map<int, int> points_;
+ 	utils::time_point ready_;
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -658,7 +658,8 @@
+ 		    sensor_->focusLens()->model() == "dw9719") {
+ 			MediaEntity *afo = entities_.back().entity->device()->getEntityByName("mtk-isp5-afo");
+ 			if (afo)
+-				autofocus_.emplace(sensor_->focusLens(), afo, autoControls);
++				autofocus_.emplace(sensor_->focusLens(), afo, autoControls,
++						   sensor_->properties());
+ 		}
+ 		controlInfo_ = ControlInfoMap(std::move(autoControls), controls::controls);
+ 	}
+@@ -694,6 +695,8 @@
+ 	}
+ 
+ 	properties_ = sensor_->properties();
++	if (autofocus_ && !autofocus_->crop().isNull())
++		properties_.set(properties::ScalerCropMaximum, autofocus_->crop());
+ 
+ 	/* Find the first subdev that can generate a frame start signal, if any. */
+ 	frameStartEmitter_ = nullptr;
