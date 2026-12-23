@@ -1,0 +1,25 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -365,4 +365,5 @@
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
+
++	unsigned int conversionBufferCount_ = 0;
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+@@ -1741,5 +1742,8 @@
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+-	inputCfg.bufferCount = video == data->imgo_ ? 3 : kNumInternalBuffers;
++	inputCfg.bufferCount = kNumInternalBuffers;
++	if (video == data->imgo_)
++		inputCfg.bufferCount = config->size() == 1 && config->at(0).bufferCount == 1 ? 2 : 3;
++	data->conversionBufferCount_ = inputCfg.bufferCount;
+
+ 	if (data->converter_) {
+@@ -1792,5 +1796,5 @@
+ 		 * buffers.
+ 		 */
+-		ret = video->allocateBuffers(video == data->imgo_ ? 3 : kNumInternalBuffers,
++		ret = video->allocateBuffers(data->conversionBufferCount_,
+ 					     &data->conversionBuffers_);
+ 	} else {

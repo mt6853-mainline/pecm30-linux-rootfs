@@ -1,0 +1,19 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1597,9 +1597,15 @@
+ 	for (StreamRole role : roles) {
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
+-		const auto &ranges = formats.begin()->second;
++		auto selected = formats.begin();
++		if (data->imgo_ && role != StreamRole::Raw) {
++			auto planar = formats.find(libcamera::formats::YVU420);
++			if (planar != formats.end())
++				selected = planar;
++		}
++		const auto &ranges = selected->second;
+ 		const auto &range = role == StreamRole::StillCapture && data->imgo_
+ 					    ? ranges.back() : ranges.front();
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+-		cfg.pixelFormat = formats.begin()->first;
++		cfg.pixelFormat = selected->first;
+ 		cfg.size = range.max;
