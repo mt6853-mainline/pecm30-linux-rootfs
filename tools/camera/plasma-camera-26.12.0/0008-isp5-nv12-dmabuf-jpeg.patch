@@ -1,0 +1,359 @@
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -184,3 +184,3 @@
+     void viewFinderFrame(const QVideoFrame &frame);
+-    void stillCaptureFrames(const QList<QVideoFrame> &frames);
++    void stillCaptureFrames(const QList<QVideoFrame> &frames, const libcamera::SharedFD &nv12);
+
+--- a/src/plasmacameramanager.h
++++ b/src/plasmacameramanager.h
+@@ -223,3 +223,3 @@
+     void processViewfinderFrame(QVideoFrame frame);
+-    void processCaptureImage(const QList<QVideoFrame> &frames);
++    void processCaptureImage(const QList<QVideoFrame> &frames, const libcamera::SharedFD &nv12);
+     void processVideoFrame();
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -603,3 +603,3 @@
+
+-static bool saveCapture(QVideoFrame frame, QIODevice &file, bool mirror, int rotation)
++static bool saveCapture(QVideoFrame frame, int nv12Fd, QIODevice &file, bool mirror, int rotation)
+ {
+@@ -609,3 +609,4 @@
+     const auto format = frame.surfaceFormat();
+-    if (mirror || rotation || format.pixelFormat() != QVideoFrameFormat::Format_YUV420P
++    const bool semiPlanar = format.pixelFormat() == QVideoFrameFormat::Format_NV12;
++    if (mirror || rotation || (!semiPlanar && format.pixelFormat() != QVideoFrameFormat::Format_YUV420P)
+         || format.colorSpace() != QVideoFrameFormat::ColorSpace_BT601 || format.colorRange() != QVideoFrameFormat::ColorRange_Full) {
+@@ -619,2 +620,7 @@
+
++    if (semiPlanar && nv12Fd >= 0) {
++        const auto encoded = MtkJpeg::encodeNv12(nv12Fd, frame.width(), frame.height());
++        if (!encoded.isEmpty())
++            return file.write(encoded) == encoded.size();
++    }
+     if (!frame.map(QVideoFrame::ReadOnly))
+@@ -622,7 +628,41 @@
+     const auto unmap = qScopeGuard([&] { frame.unmap(); });
+-    const unsigned char *planes[] = {frame.bits(0), frame.bits(1), frame.bits(2)};
+-    const int strides[] = {frame.bytesPerLine(0), frame.bytesPerLine(1), frame.bytesPerLine(2)};
+-    const auto encoded = MtkJpeg::encode(planes, strides, frame.width(), frame.height());
+-    if (!encoded.isEmpty())
+-        return file.write(encoded) == encoded.size();
++    const unsigned char *planes[] = {frame.bits(0), frame.bits(1), nullptr};
++    int strides[] = {frame.bytesPerLine(0), frame.bytesPerLine(1), 0};
++    QByteArray planar;
++    if (semiPlanar) {
++        const int width = frame.width();
++        const int height = frame.height();
++        if (!planes[0] || !planes[1] || width % 2 || height % 2 || strides[0] != width || strides[1] != width
++            || frame.mappedBytes(0) < qsizetype(width) * height || frame.mappedBytes(1) < qsizetype(width) * height / 2)
++            return false;
++
++        const qsizetype pixels = qsizetype(width) * height;
++        planar.resizeForOverwrite(pixels * 3 / 2);
++        auto *luma = reinterpret_cast<unsigned char *>(planar.data());
++        auto *blue = luma + pixels;
++        auto *red = blue + pixels / 4;
++        std::memcpy(luma, planes[0], pixels);
++        qsizetype index = 0;
++#if defined(__aarch64__)
++        for (; index + 16 <= pixels / 4; index += 16) {
++            const auto pair = vld2q_u8(planes[1] + 2 * index);
++            vst1q_u8(blue + index, pair.val[0]);
++            vst1q_u8(red + index, pair.val[1]);
++        }
++#endif
++        for (; index < pixels / 4; ++index) {
++            blue[index] = planes[1][2 * index];
++            red[index] = planes[1][2 * index + 1];
++        }
++        planes[0] = luma;
++        planes[1] = blue;
++        planes[2] = red;
++        strides[1] = strides[2] = width / 2;
++    } else {
++        planes[2] = frame.bits(2);
++        strides[2] = frame.bytesPerLine(2);
++        const auto encoded = MtkJpeg::encode(planes, strides, frame.width(), frame.height());
++        if (!encoded.isEmpty())
++            return file.write(encoded) == encoded.size();
++    }
+
+@@ -640,3 +680,3 @@
+
+-void PlasmaCameraManager::processCaptureImage(const QList<QVideoFrame> &frames)
++void PlasmaCameraManager::processCaptureImage(const QList<QVideoFrame> &frames, const libcamera::SharedFD &nv12)
+ {
+@@ -671,5 +711,5 @@
+     });
+-    watcher->setFuture(QtConcurrent::run([frames, mirror, rotation, fileName, now] {
++    watcher->setFuture(QtConcurrent::run([frames, nv12, mirror, rotation, fileName, now] {
+         QSaveFile file(fileName);
+-        if (!file.open(QIODevice::WriteOnly) || !saveCapture(averageCapture(frames), file, mirror, rotation) || !file.commit())
++        if (!file.open(QIODevice::WriteOnly) || !saveCapture(averageCapture(frames), nv12.get(), file, mirror, rotation) || !file.commit())
+             return false;
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -4,2 +4,4 @@
+ #include "worker.h"
++#include "mtkjpeg.h"
++#include <QAbstractVideoBuffer>
+ #include <QSemaphore>
+@@ -18,2 +20,61 @@
+
++namespace
++{
++class StillBuffer final : public QAbstractVideoBuffer
++{
++public:
++    StillBuffer(const QVideoFrameFormat &format, const libcamera::SharedFD &fd, std::unique_ptr<Image> image)
++        : m_format(format)
++        , m_fd(fd)
++        , m_image(std::move(image))
++    {
++    }
++
++    QVideoFrameFormat format() const override
++    {
++        return m_format;
++    }
++
++    MapData map(QVideoFrame::MapMode mode) override
++    {
++        if (mode != QVideoFrame::ReadOnly || !MtkJpeg::sync(m_fd.get(), DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ))
++            return {};
++
++        MapData result;
++        result.planeCount = 2;
++        for (int index = 0; index < 2; ++index) {
++            const auto plane = m_image->data(index);
++            result.data[index] = plane.data();
++            result.dataSize[index] = int(plane.size());
++            result.bytesPerLine[index] = m_format.frameWidth();
++        }
++        return result;
++    }
++
++    void unmap() override
++    {
++        if (!MtkJpeg::sync(m_fd.get(), DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ))
++            qWarning() << "Could not end still buffer read";
++    }
++
++private:
++    QVideoFrameFormat m_format;
++    libcamera::SharedFD m_fd;
++    std::unique_ptr<Image> m_image;
++};
++
++bool packedNv12(const libcamera::FrameBuffer &buffer, const QSize &size)
++{
++    const auto &planes = buffer.planes();
++    const auto used = buffer.metadata().planes();
++    if (planes.size() != 2 || used.size() != 2 || !planes[0].fd.isValid())
++        return false;
++
++    const unsigned pixels = unsigned(size.width()) * size.height();
++    return planes[0].fd == planes[1].fd && !planes[0].offset && planes[1].offset == pixels
++        && planes[0].length == pixels && planes[1].length == pixels / 2
++        && used[0].bytesused == pixels && used[1].bytesused == pixels / 2;
++}
++}
++
+ Worker::Worker() = default;
+@@ -225,3 +286,4 @@
+     int afState = -1;
+-    const QVideoFrame frame = processRequestData(afState);
++    libcamera::SharedFD nv12;
++    const QVideoFrame frame = processRequestData(afState, nv12);
+     if (!frame.isValid()) {
+@@ -230,3 +292,3 @@
+     if (m_fallback.isValid()) {
+-        finishStill(frame);
++        finishStill(frame, nv12);
+         return;
+@@ -262,3 +324,3 @@
+             setMode(CaptureMode::ViewFinder);
+-            Q_EMIT stillCaptureFrames(m_stillCaptureFrames);
++            Q_EMIT stillCaptureFrames(m_stillCaptureFrames, libcamera::SharedFD());
+             m_stillCaptureFrames.clear();
+@@ -327,3 +389,3 @@
+
+-QVideoFrame Worker::processRequestData(int &afState)
++QVideoFrame Worker::processRequestData(int &afState, libcamera::SharedFD &nv12)
+ {
+@@ -362,4 +424,11 @@
+     if (m_previewFormat.isValid()) {
+-        if (buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess)
++        if (buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess) {
++            if (m_format == libcamera::formats::NV12) {
++                if (!m_fallback.isValid() || m_requests.size() != 1 || !packedNv12(*buffer, m_size))
++                    return {};
++                nv12 = buffer->planes()[0].fd;
++                return QVideoFrame(std::make_unique<StillBuffer>(m_previewFormat, nv12, std::move(m_mappedBuffers.at(buffer))));
++            }
+             frame = copyYuv420(*image);
++        }
+     } else if (getNativeFormats().contains(m_format)) {
+@@ -395,2 +464,5 @@
+             && still->at(0).size > m_config->at(0).size) {
++            const auto formats = still->at(0).formats().pixelformats();
++            if (std::find(formats.begin(), formats.end(), libcamera::formats::NV12) != formats.end())
++                still->at(0).pixelFormat = libcamera::formats::NV12;
+             still->at(0).bufferCount = 1;
+@@ -432,3 +504,3 @@
+
+-void Worker::finishStill(const QVideoFrame &frame)
++void Worker::finishStill(const QVideoFrame &frame, const libcamera::SharedFD &nv12)
+ {
+@@ -441,3 +513,3 @@
+     setMode(CaptureMode::ViewFinder);
+-    Q_EMIT stillCaptureFrames({photo});
++    Q_EMIT stillCaptureFrames({photo}, nv12);
+     startViewFinder();
+@@ -677,6 +749,7 @@
+     m_previewFormat = {};
+-    if ((format == libcamera::formats::YVU420 || format == libcamera::formats::YUV420)
++    const bool nv12 = m_fallback.isValid() && format == libcamera::formats::NV12;
++    if ((format == libcamera::formats::YVU420 || format == libcamera::formats::YUV420 || nv12)
+         && colorSpace == libcamera::ColorSpace::Sycc && stride == static_cast<unsigned int>(size.width())
+         && size.width() % 2 == 0 && size.height() % 2 == 0) {
+-        m_previewFormat = QVideoFrameFormat(size, QVideoFrameFormat::Format_YUV420P);
++        m_previewFormat = QVideoFrameFormat(size, nv12 ? QVideoFrameFormat::Format_NV12 : QVideoFrameFormat::Format_YUV420P);
+         m_previewFormat.setColorSpace(QVideoFrameFormat::ColorSpace_BT601);
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -56,3 +56,3 @@
+     void viewFinderFrame(const QVideoFrame &frame);
+-    void stillCaptureFrames(const QList<QVideoFrame> &frames);
++    void stillCaptureFrames(const QList<QVideoFrame> &frames, const libcamera::SharedFD &nv12);
+     void focusFinished(int serial, bool focused);
+@@ -114,3 +114,3 @@
+     bool stopStream(bool keepPreview = false);
+-    void finishStill(const QVideoFrame &frame);
++    void finishStill(const QVideoFrame &frame, const libcamera::SharedFD &nv12 = libcamera::SharedFD());
+
+@@ -130,3 +130,3 @@
+     void requestComplete(libcamera::Request *request);
+-    QVideoFrame processRequestData(int &afState);
++    QVideoFrame processRequestData(int &afState, libcamera::SharedFD &nv12);
+     QVideoFrame copyYuv420(const Image &image) const;
+--- a/src/plasmacamera/mtkjpeg.h
++++ b/src/plasmacamera/mtkjpeg.h
+@@ -11,2 +11,3 @@
+ #include <fcntl.h>
++#include <linux/dma-buf.h>
+ #include <linux/videodev2.h>
+@@ -42,2 +43,12 @@
+
++inline bool sync(int fd, unsigned flags)
++{
++    dma_buf_sync access{flags};
++    int status;
++    do {
++        status = ioctl(fd, DMA_BUF_IOCTL_SYNC, &access);
++    } while (status < 0 && (errno == EINTR || errno == EAGAIN));
++    return status == 0;
++}
++
+ class Queue
+@@ -63,3 +74,3 @@
+
+-    bool prepare(unsigned width, unsigned height)
++    bool prepare(unsigned width, unsigned height, int nv12 = -1)
+     {
+@@ -82,2 +93,5 @@
+
++        if (input && nv12 >= 0)
++            m_buffer.memory = V4L2_MEMORY_DMABUF;
++
+         v4l2_requestbuffers request{};
+@@ -89,3 +103,3 @@
+         m_buffer.length = count;
+-        if (ioctl(m_fd, VIDIOC_QUERYBUF, &m_buffer) < 0 || m_buffer.length != count)
++        if (m_buffer.memory == V4L2_MEMORY_MMAP && (ioctl(m_fd, VIDIOC_QUERYBUF, &m_buffer) < 0 || m_buffer.length != count))
+             return false;
+@@ -95,2 +109,10 @@
+                 return false;
++            if (m_buffer.memory == V4L2_MEMORY_DMABUF) {
++                auto &source = m_planes[index];
++                source.m.fd = nv12;
++                source.length = width * height * 3 / 2;
++                source.data_offset = index ? width * height : 0;
++                source.bytesused = source.data_offset + plane.sizeimage;
++                continue;
++            }
+             if (m_planes[index].length < plane.sizeimage)
+@@ -143,6 +165,6 @@
+
+-inline QByteArray encode(const unsigned char *const planes[], const int strides[], int width, int height)
++template<typename Fill>
++inline QByteArray runEncoder(int width, int height, int nv12, Fill fill)
+ {
+-    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width % 16 || height % 16
+-        || strides[0] < width || strides[1] < width / 2 || strides[2] < width / 2)
++    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width % 16 || height % 16)
+         return {};
+@@ -157,23 +179,6 @@
+     quality.value = 85;
+-    if (ioctl(fd, VIDIOC_S_CTRL, &quality) < 0 || !input.prepare(width, height) || !output.prepare(width, height))
++    if (ioctl(fd, VIDIOC_S_CTRL, &quality) < 0 || !input.prepare(width, height, nv12) || !output.prepare(width, height))
+         return {};
+
+-    for (int row = 0; row < height; ++row)
+-        memcpy(input.data[0] + row * width, planes[0] + row * strides[0], width);
+-    for (int row = 0; row < height / 2; ++row) {
+-        const auto *blue = planes[1] + row * strides[1];
+-        const auto *red = planes[2] + row * strides[2];
+-        auto *dest = input.data[1] + row * width;
+-        int col = 0;
+-#if defined(__aarch64__)
+-        for (; col + 16 <= width / 2; col += 16) {
+-            const uint8x16x2_t chroma = {{vld1q_u8(blue + col), vld1q_u8(red + col)}};
+-            vst2q_u8(dest + 2 * col, chroma);
+-        }
+-#endif
+-        for (; col < width / 2; ++col) {
+-            dest[2 * col] = blue[col];
+-            dest[2 * col + 1] = red[col];
+-        }
+-    }
++    fill(input);
+     if (!output.start() || !input.start())
+@@ -190,2 +195,35 @@
+ }
++
++inline QByteArray encodeNv12(int nv12, int width, int height)
++{
++    if (nv12 < 0)
++        return {};
++    return runEncoder(width, height, nv12, [](Queue &) {});
++}
++
++inline QByteArray encode(const unsigned char *const planes[], const int strides[], int width, int height)
++{
++    if (strides[0] < width || strides[1] < width / 2 || strides[2] < width / 2)
++        return {};
++    return runEncoder(width, height, -1, [&](Queue &input) {
++        for (int row = 0; row < height; ++row)
++            memcpy(input.data[0] + row * width, planes[0] + row * strides[0], width);
++        for (int row = 0; row < height / 2; ++row) {
++            const auto *blue = planes[1] + row * strides[1];
++            const auto *red = planes[2] + row * strides[2];
++            auto *dest = input.data[1] + row * width;
++            int col = 0;
++#if defined(__aarch64__)
++            for (; col + 16 <= width / 2; col += 16) {
++                const uint8x16x2_t chroma = {{vld1q_u8(blue + col), vld1q_u8(red + col)}};
++                vst2q_u8(dest + 2 * col, chroma);
++            }
++#endif
++            for (; col < width / 2; ++col) {
++                dest[2 * col] = blue[col];
++                dest[2 * col + 1] = red[col];
++            }
++        }
++    });
++}
+ }
