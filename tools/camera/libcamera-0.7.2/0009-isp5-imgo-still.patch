@@ -1,0 +1,327 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -337,6 +337,7 @@
+ 	};
+ 
+ 	struct Configuration {
++		V4L2VideoDevice *capture;
+ 		uint32_t code;
+ 		Size sensorSize;
+ 		PixelFormat captureFormat;
+@@ -355,6 +356,7 @@
+ 	std::list<Entity> entities_;
+ 	std::unique_ptr<CameraSensor> sensor_;
+ 	V4L2VideoDevice *video_;
++	V4L2VideoDevice *imgo_ = nullptr;
+ 	V4L2Subdevice *frameStartEmitter_;
+ 
+ 	std::vector<Configuration> configs_;
+@@ -377,7 +379,7 @@
+ 	SimpleFrames frameInfo_;
+ 
+ private:
+-	void tryPipeline(unsigned int code, const Size &size);
++	void tryPipeline(unsigned int code, const Size &size, V4L2VideoDevice *capture);
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+ 
+ 	void tryCompleteRequest(Request *request);
+@@ -650,6 +652,9 @@
+ 	    MtkIsp5Meter::linesPer10ms(sensor_->model()) &&
+ 	    entities_.back().entity->name() == "mtk-isp5-rrzo") {
+ 		meter_.emplace(sensor_.get(), video_, converter_.get());
++		MediaEntity *imgo = entities_.back().entity->device()->getEntityByName("mtk-isp5");
++		if (imgo && meter_->supportsStill())
++			imgo_ = pipe->video(imgo);
+ 		ControlInfoMap::Map autoControls;
+ 		autoControls[&controls::AeEnable] = ControlInfo(false, true, true);
+ 		if (sensor_->model() != "gc02m1b")
+@@ -677,8 +682,15 @@
+ 	 * media bus format and size supported by the sensor.
+ 	 */
+ 	for (unsigned int code : sensor_->mbusCodes()) {
+-		for (const Size &size : sensor_->sizes(code))
+-			tryPipeline(code, size);
++		for (const Size &size : sensor_->sizes(code)) {
++			if (meter_ && sensor_->model() == "imx355" &&
++			    size != Size(3264, 1840) && size != Size(3264, 2448))
++				continue;
++			if (!meter_ || (size != Size(4608, 3456) && size != Size(3264, 2448)))
++				tryPipeline(code, size, video_);
++			if (imgo_)
++				tryPipeline(code, size, imgo_);
++		}
+ 	}
+ 
+ 	if (configs_.empty()) {
+@@ -724,7 +736,8 @@
+  * pixel formats compatible with the media bus code. For each pixel format, store
+  * a full pipeline configuration in the configs_ vector.
+  */
+-void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
++void SimpleCameraData::tryPipeline(unsigned int code, const Size &size,
++				   V4L2VideoDevice *capture)
+ {
+ 	/*
+ 	 * Propagate the format through the pipeline, and enumerate the
+@@ -745,7 +758,7 @@
+ 		return;
+ 	}
+ 
+-	V4L2VideoDevice::Formats videoFormats = video_->formats(format.code);
++	V4L2VideoDevice::Formats videoFormats = capture->formats(format.code);
+ 
+ 	LOG(SimplePipeline, Debug)
+ 		<< "Adding configuration for " << format.size
+@@ -786,13 +799,17 @@
+ 			V4L2DeviceFormat actual{};
+ 			actual.fourcc = videoFormat.first;
+ 			actual.size = format.size;
+-			if (video_->tryFormat(&actual) < 0 || actual.fourcc != videoFormat.first)
++			if (capture->tryFormat(&actual) < 0 || actual.fourcc != videoFormat.first)
++				continue;
++			if (capture == imgo_ && actual.size != size &&
++			    !(size == Size(4608, 2992) && actual.size == Size(3264, 1840)))
+ 				continue;
+ 			captureSizes = { actual.size };
+ 		}
+ 
+ 		for (const Size &captureSize : captureSizes) {
+ 			Configuration config;
++			config.capture = capture;
+ 			config.code = code;
+ 			config.sensorSize = size;
+ 			config.captureFormat = pixelFormat;
+@@ -1021,7 +1038,7 @@
+ 		if (converter_) {
+ 			if (meter_) {
+ 				Request *pending = conversionQueue_.front().request;
+-				bool hold = autofocus_ && autofocus_->process(pending->controls(),
++				bool hold = video_ != imgo_ && autofocus_ && autofocus_->process(pending->controls(),
+ 									     pending->_d()->metadata());
+ 				const auto &outputs = conversionQueue_.front().outputs;
+ 				const Stream *stream = outputs.empty() ? nullptr : outputs.begin()->first;
+@@ -1434,6 +1451,8 @@
+ 
+ 		/* Set the stride and frameSize. */
+ 		if (needConversion_ && !raw) {
++			if (data_->imgo_ && data_->converter_->sizes(pipeConfig_->captureSize).max != cfg.size)
++				return Invalid;
+ 			std::tie(cfg.stride, cfg.frameSize) =
+ 				data_->converter_
+ 					? data_->converter_->strideAndFrameSize(cfg.pixelFormat,
+@@ -1444,10 +1463,10 @@
+ 				return Invalid;
+ 		} else {
+ 			V4L2DeviceFormat format;
+-			format.fourcc = data_->video_->toV4L2PixelFormat(cfg.pixelFormat);
++			format.fourcc = pipeConfig_->capture->toV4L2PixelFormat(cfg.pixelFormat);
+ 			format.size = cfg.size;
+ 
+-			int ret = data_->video_->tryFormat(&format);
++			int ret = pipeConfig_->capture->tryFormat(&format);
+ 			if (ret < 0)
+ 				return Invalid;
+ 
+@@ -1456,7 +1475,9 @@
+ 		}
+ 
+ 		const unsigned int bufferCount = cfg.bufferCount;
+-		if (!bufferCount)
++		if (!bufferCount && pipeConfig_->capture == data_->imgo_)
++			cfg.bufferCount = 2;
++		else if (!bufferCount)
+ 			cfg.bufferCount = kNumBuffersDefault;
+ 		else if (bufferCount > kNumBuffersMax)
+ 			cfg.bufferCount = kNumBuffersMax;
+@@ -1561,7 +1582,9 @@
+ 	 */
+ 	for (StreamRole role : roles) {
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
+-		const SizeRange &range = formats.begin()->second[0];
++		const auto &ranges = formats.begin()->second;
++		const auto &range = role == StreamRole::StillCapture && data->imgo_
++					    ? ranges.back() : ranges.front();
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+ 		cfg.pixelFormat = formats.begin()->first;
+ 		cfg.size = range.max;
+@@ -1600,7 +1623,8 @@
+ 	SimpleCameraConfiguration *config =
+ 		static_cast<SimpleCameraConfiguration *>(c);
+ 	SimpleCameraData *data = cameraData(camera);
+-	V4L2VideoDevice *video = data->video_;
++	V4L2VideoDevice *video = config->pipeConfig()->capture;
++	data->video_ = video;
+ 	int ret;
+ 
+ 	/*
+@@ -1696,7 +1720,7 @@
+ 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+-	inputCfg.bufferCount = kNumInternalBuffers;
++	inputCfg.bufferCount = video == data->imgo_ ? 3 : kNumInternalBuffers;
+ 
+ 	if (data->converter_) {
+ 		if (data->meter_)
+@@ -1747,7 +1771,7 @@
+ 		 * When using the converter allocate a fixed number of internal
+ 		 * buffers.
+ 		 */
+-		ret = video->allocateBuffers(kNumInternalBuffers,
++		ret = video->allocateBuffers(video == data->imgo_ ? 3 : kNumInternalBuffers,
+ 					     &data->conversionBuffers_);
+ 	} else {
+ 		/*
+@@ -1800,7 +1824,7 @@
+ 		if (!data->rawStream_)
+ 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+ 				video->queueBuffer(buffer.get());
+-		if (data->autofocus_)
++		if (data->autofocus_ && video != data->imgo_)
+ 			data->autofocus_->start(controls);
+ 	}
+ 
+@@ -1820,7 +1844,7 @@
+ 	}
+ 
+ 	if (data->useConversion_) {
+-		if (data->autofocus_)
++		if (data->autofocus_ && video != data->imgo_)
+ 			data->autofocus_->stop();
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -2053,6 +2077,11 @@
+ 	if (entities.empty())
+ 		return false;
+ 
++	if (media->driver() == "mtk-isp5" && converter_) {
++		if (MediaEntity *imgo = media->getEntityByName("mtk-isp5"))
++			entities.insert(imgo);
++	}
++
+ 	/*
+ 	 * Insert all entities in the global entities list. Create and open
+ 	 * V4L2VideoDevice and V4L2Subdevice instances for the corresponding
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -42,12 +42,20 @@
+ 			dip_ = nullptr;
+ 	}
+ 
++	bool supportsStill() const
++	{
++		return dip_ && dip_->supportsControl(V4L2_CID_RED_BALANCE) &&
++		       dip_->supportsControl(V4L2_CID_BLUE_BALANCE);
++	}
++
+ 	void configure(const StreamConfiguration &input)
+ 	{
+ 		size_ = input.size;
+ 		stride_ = input.stride;
+-		rggb_ = input.pixelFormat == formats::SRGGB10_FGBAYER10;
+-		mono_ = input.pixelFormat == formats::Y10_FGBAYER10;
++		raw_ = input.pixelFormat == formats::SRGGB10 || input.pixelFormat == formats::SBGGR10 ||
++		       input.pixelFormat == formats::R10;
++		rggb_ = input.pixelFormat == formats::SRGGB10_FGBAYER10 || input.pixelFormat == formats::SRGGB10;
++		mono_ = input.pixelFormat == formats::Y10_FGBAYER10 || input.pixelFormat == formats::R10;
+ 	}
+ 
+ 	void start(const ControlList *initial)
+@@ -63,6 +71,16 @@
+ 		ae_ = controls.get(controls::AeEnable).value_or(ae_);
+ 		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
+ 		unsigned int sequence = buffer->metadata().sequence;
++		if (raw_ && !mono_ && dip_ && stream && strength_ < 0) {
++			constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
++			ControlList gains = video_->getControls(ids);
++			if (gains.contains(ids[0]) && gains.contains(ids[1])) {
++				red_ = gains.get(ids[0]).get<int32_t>();
++				blue_ = gains.get(ids[1]).get<int32_t>();
++				if (dip_->applyControls(stream, gains))
++					LOG(SimplePipeline, Warning) << "ISP5 still white balance unavailable";
++			}
++		}
+ 		bool measureFrame = !hold && sequence % 5 == 1;
+ 		bool checkGain = dip_ && stream && (strength_ < 0 || sequence % 5 == 1);
+ 		if (!period_ || (!measureFrame && !checkGain))
+@@ -85,7 +103,7 @@
+ 		if (ae_)
+ 			expose(stats, current);
+ 		if (awb_ && stats.neutral >= stats.count / 12 && stats.neutral >= 32)
+-			balance(stats, buffer->metadata().sequence);
++			balance(stats, buffer->metadata().sequence, stream);
+ 	}
+ 
+ private:
+@@ -164,7 +182,7 @@
+ 	bool measure(FrameBuffer *buffer, Stats &stats) const
+ 	{
+ 		if (buffer->planes().size() != 1 || size_.width < 32 || size_.height < 32 ||
+-		    stride_ < size_.width * 15 / 8)
++		    stride_ < (raw_ ? size_.width * 2 : size_.width * 15 / 8))
+ 			return false;
+ 
+ 		DmaSyncer sync(buffer->planes()[0].fd, DmaSyncer::SyncType::Read);
+@@ -175,7 +193,7 @@
+ 		const uint8_t *base = mapping.planes()[0].data();
+ 		for (unsigned int row = 12; row + 1 < size_.height; row += 24) {
+ 			for (unsigned int col = 16; col + 8 <= size_.width; col += 32) {
+-				const uint8_t *pair = base + row * stride_ + col / 8 * 15;
++				const uint8_t *pair = base + row * stride_ + (raw_ ? col * 2 : col / 8 * 15);
+ 				uint32_t even, odd;
+ 				std::memcpy(&even, pair, sizeof(even));
+ 				std::memcpy(&odd, pair + stride_, sizeof(odd));
+@@ -184,6 +202,15 @@
+ 				unsigned int green = (((even >> 10) & 1023) + ((even >> 20) & 1023) +
+ 						      (odd & 1023) + ((odd >> 20) & 1023)) / 4;
+ 
++				if (raw_) {
++					auto level = [](unsigned int sample, unsigned int gain) {
++						int value = static_cast<int>(sample & 1023) - 64;
++						return std::min(1023U, std::max(0, value) * gain / 480);
++					};
++					first = level(even, rggb_ ? red_ : blue_);
++					second = level(odd >> 16, rggb_ ? blue_ : red_);
++					green = (level(even >> 16, 512) + level(odd, 512)) / 2;
++				}
+ 				stats.histogram[green >> 4]++;
+ 				stats.count++;
+ 				stats.sum += green;
+@@ -253,7 +280,7 @@
+ 			LOG(SimplePipeline, Warning) << "ISP5 exposure update failed";
+ 	}
+ 
+-	void balance(const Stats &stats, unsigned int sequence)
++	void balance(const Stats &stats, unsigned int sequence, const Stream *stream)
+ 	{
+ 		constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
+ 		ControlList current = video_->getControls(ids);
+@@ -279,7 +306,17 @@
+ 						   << (id == ids[0] ? " red=" : " blue=")
+ 						   << code;
+ 		}
+-		if (!update.empty() && video_->setControls(&update))
++		if (update.empty())
++			return;
++		if (raw_) {
++			if (!dip_ || !stream || dip_->applyControls(stream, update))
++				return;
++			if (update.contains(ids[0]))
++				red_ = update.get(ids[0]).get<int32_t>();
++			if (update.contains(ids[1]))
++				blue_ = update.get(ids[1]).get<int32_t>();
++		}
++		if (video_->setControls(&update))
+ 			LOG(SimplePipeline, Warning) << "ISP5 white balance update failed";
+ 	}
+ 
+@@ -293,6 +330,9 @@
+ 	Size size_;
+ 	unsigned int stride_ = 0;
+ 	bool rggb_ = false;
++	bool raw_ = false;
++	unsigned int red_ = 512;
++	unsigned int blue_ = 512;
+ 	bool mono_ = false;
+ 	bool ae_ = true;
+ 	bool awb_ = false;

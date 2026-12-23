@@ -1,0 +1,30 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -682,11 +682,25 @@
+ 	 * media bus format and size supported by the sensor.
+ 	 */
+ 	for (unsigned int code : sensor_->mbusCodes()) {
+-		for (const Size &size : sensor_->sizes(code)) {
++		const auto &sizes = sensor_->sizes(code);
++		Size preview;
++		if (meter_ && sensor_->model() == "imx355")
++			preview = Size(1632, 1224);
++		else if (meter_ && sensor_->model() == "ov16a10")
++			preview = Size(2304, 1728);
++		if (std::find(sizes.begin(), sizes.end(), preview) == sizes.end())
++			preview = {};
++
++		for (const Size &size : sizes) {
++			if (!preview.isNull() && size == preview) {
++				tryPipeline(code, size, video_);
++				continue;
++			}
+ 			if (meter_ && sensor_->model() == "imx355" &&
+ 			    size != Size(3264, 1840) && size != Size(3264, 2448))
+ 				continue;
+-			if (!meter_ || (size != Size(4608, 3456) && size != Size(3264, 2448)))
++			if (preview.isNull() &&
++			    (!meter_ || (size != Size(4608, 3456) && size != Size(3264, 2448))))
+ 				tryPipeline(code, size, video_);
+ 			if (imgo_)
+ 				tryPipeline(code, size, imgo_);
