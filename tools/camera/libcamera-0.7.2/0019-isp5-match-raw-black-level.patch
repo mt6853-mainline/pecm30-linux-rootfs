@@ -1,0 +1,60 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -129,4 +129,5 @@
+ 	static constexpr uint32_t toneLift = V4L2_CID_USER_BASE + 0x1243;
+ 	static constexpr uint32_t colorMatrix = V4L2_CID_USER_BASE + 0x1244;
++	static constexpr uint32_t rbBlackLevel = V4L2_CID_USER_BASE + 0x1245;
+ 	static constexpr double targetMean = 195.0;
+ 	static constexpr uint32_t lscHorizontal = V4L2_CID_USER_BASE + 0x1241;
+@@ -137,4 +138,5 @@
+ 		int32_t horizontal = 0;
+ 		int32_t vertical = 0;
++		int32_t rbBlackQ2 = 256;
+ 
+ 		double scale(unsigned int col, unsigned int row, const Size &size) const
+@@ -252,6 +254,11 @@
+ 		update.set(lscHorizontal, profile.horizontal);
+ 		update.set(lscVertical, profile.vertical);
++		if (dip_->supportsControl(rbBlackLevel)) {
++			if (sensor_->model() == "ov16a10")
++				profile.rbBlackQ2 = 262;
++			update.set(rbBlackLevel, profile.rbBlackQ2);
++		}
+ 		if (dip_->applyControls(stream, update)) {
+-			LOG(SimplePipeline, Warning) << "ISP5 still shading controls unavailable";
++			LOG(SimplePipeline, Warning) << "ISP5 still RAW controls unavailable";
+ 			return;
+ 		}
+@@ -259,5 +266,6 @@
+ 		rawGains_ = profile;
+ 		LOG(SimplePipeline, Debug) << "ISP5 still gain=" << profile.digital
+-					   << " LSC=" << profile.horizontal << "/" << profile.vertical;
++					   << " LSC=" << profile.horizontal << "/" << profile.vertical
++					   << " RB black Q2=" << profile.rbBlackQ2;
+ 	}
+ 
+@@ -400,4 +408,6 @@
+ 
+ 		const uint8_t *base = mapping.planes()[0].data();
++		const double rbBlack = rawGains_.rbBlackQ2 / 4.0;
++		const double rbScale = 960.0 / (1024.0 - rbBlack);
+ 		for (unsigned int row = 12; row + 1 < size_.height; row += 24) {
+ 			for (unsigned int col = 16; col + 8 <= size_.width; col += 32) {
+@@ -413,12 +423,11 @@
+ 				if (raw_) {
+ 					double scale = rawGains_.scale(col, row, size_) / 480.0;
+-					auto level = [scale](unsigned int sample, unsigned int gain) {
+-						int value = static_cast<int>(sample & 1023) - 64;
+-						double corrected = value * scale * gain;
++					auto level = [scale](unsigned int sample, double gain, double black) {
++						double corrected = ((sample & 1023) - black) * scale * gain;
+ 						return static_cast<unsigned int>(std::clamp(corrected, 0.0, 1023.0));
+ 					};
+-					first = level(even, rggb_ ? red_ : blue_);
+-					second = level(odd >> 16, rggb_ ? blue_ : red_);
+-					green = (level(even >> 16, 512) + level(odd, 512)) / 2;
++					first = level(even, (rggb_ ? red_ : blue_) * rbScale, rbBlack);
++					second = level(odd >> 16, (rggb_ ? blue_ : red_) * rbScale, rbBlack);
++					green = (level(even >> 16, 512, 64) + level(odd, 512, 64)) / 2;
+ 				}
+ 				stats.histogram[green >> 4]++;

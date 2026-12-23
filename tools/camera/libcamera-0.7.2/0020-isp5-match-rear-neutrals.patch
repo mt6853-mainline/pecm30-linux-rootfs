@@ -1,0 +1,54 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -70,4 +70,6 @@
+ 		refreshBalance_ = !mono_ && (raw_ || matrixEnabled_);
+ 		lastMeter_ = 0;
++		lastBalance_ = 0;
++		balanceDirection_ = {};
+ 		meterInterval_ = 1;
+ 		ae_ = !initial || initial->get(controls::AeEnable).value_or(true);
+@@ -255,6 +257,12 @@
+ 		update.set(lscVertical, profile.vertical);
+ 		if (dip_->supportsControl(rbBlackLevel)) {
+-			if (sensor_->model() == "ov16a10")
++			if (video_->controls().count(rbBlackLevel)) {
++				constexpr uint32_t ids[] = { rbBlackLevel };
++				ControlList black = video_->getControls(ids);
++				if (black.contains(rbBlackLevel))
++					profile.rbBlackQ2 = black.get(rbBlackLevel).get<int32_t>();
++			} else if (sensor_->model() == "ov16a10") {
+ 				profile.rbBlackQ2 = 262;
++			}
+ 			update.set(rbBlackLevel, profile.rbBlackQ2);
+ 		}
+@@ -519,8 +527,14 @@
+ 		bool fast = !raw_ && sequence >= 15 && stats.neutral * 3 >= stats.count &&
+ 			    std::min(red, blue) < 0.94 && std::max(red, blue) > 1.06;
++		bool refine = !raw_ && !rggb_ && sequence >= 15 && stats.neutral * 3 >= stats.count;
+ 		ControlList update(video_->controls());
+-		for (uint32_t id : ids) {
+-			double ratio = id == ids[0] ? red : blue;
+-			if (std::abs(ratio - 1.0) < 0.02)
++		for (unsigned int index = 0; index < balanceDirection_.size(); ++index) {
++			uint32_t id = ids[index];
++			double ratio = index ? blue : red;
++			int direction = !refine || std::abs(ratio - 1.0) < 0.01 ? 0 : (ratio > 1.0 ? 1 : -1);
++			bool confirmed = direction && direction == balanceDirection_[index] &&
++					 sequence - lastBalance_ == 5;
++			balanceDirection_[index] = direction;
++			if (!confirmed && std::abs(ratio - 1.0) < 0.02)
+ 				continue;
+ 			int gain = current.get(id).get<int32_t>();
+@@ -541,4 +555,5 @@
+ 						   << code;
+ 		}
++		lastBalance_ = sequence;
+ 		if (update.empty())
+ 			return;
+@@ -576,4 +591,6 @@
+ 	unsigned int lastCheck_ = 0;
+ 	unsigned int lastMeter_ = 0;
++	unsigned int lastBalance_ = 0;
++	std::array<int, 2> balanceDirection_{};
+ 	unsigned int meterInterval_ = 1;
+ 	int period_;
