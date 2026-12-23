@@ -1,0 +1,265 @@
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -26,6 +26,12 @@
+     m_framePollTimer = new QTimer(this);
+     m_framePollTimer->setInterval(1000 / 60); // manually set 60 fps
+     connect(m_framePollTimer, &QTimer::timeout, this, &Worker::requestNextFrame);
++    m_stillTimeout = new QTimer(this);
++    m_stillTimeout->setSingleShot(true);
++    connect(m_stillTimeout, &QTimer::timeout, this, [this] {
++        if (m_fallback.isValid())
++            finishStill({});
++    });
+ 
+     setState(State::Ready);
+ }
+@@ -221,6 +227,10 @@
+     if (!frame.isValid()) {
+         return;
+     }
++    if (m_fallback.isValid()) {
++        finishStill(frame);
++        return;
++    }
+ 
+     Q_EMIT viewFinderFrame(frame);
+ 
+@@ -238,6 +248,15 @@
+         }
+         if (m_stillCaptureFrames.isEmpty())
+             qDebug() << "Still capture: AF state" << afState << "wait_ms" << m_captureTimer.elapsed() << "single" << moving;
++        if (m_stillConfig) {
++            if (!stopStream())
++                return;
++            m_fallback = frame;
++            m_config = std::move(m_stillConfig);
++            if (startStream(true) < 0)
++                finishStill({});
++            return;
++        }
+         m_stillCaptureFrames.append(m_previewFormat.isValid() ? frame : QVideoFrame(m_image.copy().convertToFormat(QImage::Format_RGBX8888)));
+         if (moving || m_stillCaptureFrames.length() == 5) {
+             setMode(CaptureMode::ViewFinder);
+@@ -368,42 +387,63 @@
+ 
+     qDebug() << "Starting view finder in worker";
+ 
+-    /*
+-     * https://libcamera.org/api-html/namespacelibcamera.html#a295d1f5e7828d95c0b0aabc0a8baac03
+-     * The StillCapture and Viewfinder roles both generate a config that uses the same resolution
+-     * while the documentation states that the image will be captured in higher quality I prefer
+-     * the Viewfinder config because it appears that the higher resource usage of StillCapture
+-     * makes app more unstable (it could also be related to the demands of restarting the camera)
+-     */
+     m_config = m_camera->generateConfiguration({libcamera::StreamRole::Viewfinder});
++    m_stillConfig.reset();
++    if (m_config && !m_config->empty() && m_config->at(0).pixelFormat == libcamera::formats::YVU420) {
++        auto still = m_camera->generateConfiguration({libcamera::StreamRole::StillCapture});
++        if (still && !still->empty() && still->at(0).pixelFormat == libcamera::formats::YVU420
++            && still->at(0).size > m_config->at(0).size)
++            m_stillConfig = std::move(still);
++    }
++    if (int ret = startStream(false); ret < 0)
++        setError(ret);
++}
+ 
+-    configure();
++int Worker::startStream(bool still)
++{
++    if (int ret = configure(); ret < 0)
++        return ret;
+ 
+     // Connect signal for when a frame request is complete
+     m_camera->requestCompleted.connect(this, &Worker::requestComplete);
+ 
+     // Start camera
+-    if (int ret = m_camera->start(); ret < 0) {
+-        setError(ret);
+-        return;
+-    }
++    if (int ret = m_camera->start(); ret < 0)
++        return ret;
+ 
+     // Add all requests
+     for (std::unique_ptr<libcamera::Request> &request : m_requests) {
+-        if (int ret = m_camera->queueRequest(request.get()); ret < 0) {
+-            setError(ret);
+-            return;
++        if (int ret = m_camera->queueRequest(request.get()); ret < 0)
++            return ret;
++        if (still) {
++            m_stillTimeout->start(2500);
++            return 0;
+         }
+     }
+ 
+     // Start polling for frames
+     m_framePollTimer->start();
++    return 0;
+ }
+ 
+-void Worker::stopViewFinder()
++void Worker::finishStill(const QVideoFrame &frame)
++{
++    if (!frame.isValid())
++        qWarning() << "Still stream failed, using focused preview";
++    const QVideoFrame photo = frame.isValid() ? frame : m_fallback;
++    m_fallback = {};
++    if (!stopStream())
++        return;
++    setMode(CaptureMode::ViewFinder);
++    Q_EMIT stillCaptureFrames({photo});
++    startViewFinder();
++}
++
++bool Worker::stopStream()
+ {
+     qDebug() << "stop view finder";
+     m_framePollTimer->stop();
++    m_stillTimeout->stop();
+     m_stillCaptureFrames.clear();
+     m_lastScan.invalidate();
+     m_pendingFocus.reset();
+@@ -415,7 +455,7 @@
+         int ret = m_camera->stop();
+         if (ret < 0) {
+             setError(ret);
+-            return;
++            return false;
+         }
+ 
+         // Cleanup signals
+@@ -425,14 +465,16 @@
+     // Must be cleared before following variables are cleared
+     m_requests.clear();
+ 
+-    m_config.reset();
++    m_mappedBuffers.clear();
+ 
+     if (m_allocator) {
+         m_allocator->free(m_stream);
+         delete m_allocator;
++        m_allocator = nullptr;
+     }
+ 
+-    m_mappedBuffers.clear();
++    m_stream = nullptr;
++    m_config.reset();
+ 
+     {
+         const QMutexLocker lock(&m_freeMutex);
+@@ -448,6 +490,15 @@
+         const QMutexLocker lock(&m_doneMutex);
+         m_doneQueue.clear();
+     }
++    return true;
++}
++
++void Worker::stopViewFinder()
++{
++    m_fallback = {};
++    m_stillConfig.reset();
++    if (!stopStream())
++        return;
+ 
+     if (m_camera) {
+         int ret = m_camera->release();
+@@ -549,11 +600,10 @@
+     }
+ }
+ 
+-void Worker::configure()
++int Worker::configure()
+ {
+-    if (!m_config || !m_camera) {
+-        return;
+-    }
++    if (!m_config || m_config->empty() || !m_camera)
++        return -EINVAL;
+ 
+     // Add stream configuration
+     libcamera::StreamConfiguration &streamConfig = m_config->at(0);
+@@ -588,17 +638,15 @@
+     }
+     if (validation == libcamera::CameraConfiguration::Invalid) {
+         qWarning() << QString::fromStdString("Failed to validate camera configuration");
+-        return;
++        return -EINVAL;
+     }
+ 
+     // TODO: it might actually be possible to quick switch the config of the camera
+     //  - m_camera->configure can be called when the camera is in the configured state so we don't have to stop all the way
+     //  - https://libcamera.org/api-html/classlibcamera_1_1Camera.html#a4c190f4c369628e5cd96770790559a26
+     int ret = m_camera->configure(m_config.get());
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
++    if (ret < 0)
++        return ret;
+ 
+     m_stream = m_config->at(0).stream();
+ 
+@@ -606,16 +654,9 @@
+                     streamConfig.pixelFormat,
+                     streamConfig.colorSpace.value_or(libcamera::ColorSpace::Sycc),
+                     streamConfig.stride);
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
+-
+-    ret = createRequests();
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
++    if (ret < 0)
++        return ret;
++    return createRequests();
+ }
+ 
+ const QList<libcamera::PixelFormat>& Worker::getNativeFormats()
+@@ -676,7 +717,8 @@
+         // Map memory buffers and cache the mappings
+         std::unique_ptr<Image> image =
+             Image::fromFrameBuffer(buffer.get(), Image::MapMode::ReadOnly);
+-        Q_ASSERT(image);
++        if (!image)
++            return -ENOMEM;
+ 
+         m_mappedBuffers[buffer.get()] = std::move(image);
+ 
+@@ -684,7 +726,7 @@
+         std::unique_ptr<libcamera::Request> request = m_camera->createRequest();
+         if (!request) {
+             qWarning() << "Can't create request";
+-            return ret;
++            return -ENOMEM;
+         }
+         ret = request->addBuffer(m_stream, buffer.get());
+         if (ret < 0) {
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -109,7 +109,10 @@
+     void setState(State state);
+     void setMode(CaptureMode mode);
+ 
+-    void configure();
++    int configure();
++    int startStream(bool still);
++    bool stopStream();
++    void finishStill(const QVideoFrame &frame);
+ 
+     static const QList<libcamera::PixelFormat> &getNativeFormats();
+     int setFormat(const QSize &size, const libcamera::PixelFormat &format, const libcamera::ColorSpace &colorSpace, unsigned int stride);
+@@ -133,6 +136,9 @@
+ 
+     // viewfinder
+     QTimer *m_framePollTimer = nullptr;
++    QTimer *m_stillTimeout = nullptr;
++    QVideoFrame m_fallback;
++    std::unique_ptr<libcamera::CameraConfiguration> m_stillConfig;
+ 
+     State m_state = State::None;
+     CaptureMode m_mode = CaptureMode::None;

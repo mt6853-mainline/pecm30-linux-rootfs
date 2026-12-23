@@ -1,0 +1,126 @@
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -249,7 +249,7 @@
+         if (m_stillCaptureFrames.isEmpty())
+             qDebug() << "Still capture: AF state" << afState << "wait_ms" << m_captureTimer.elapsed() << "single" << moving;
+         if (m_stillConfig) {
+-            if (!stopStream())
++            if (!stopStream(true))
+                 return;
+             m_fallback = frame;
+             m_config = std::move(m_stillConfig);
+@@ -392,11 +392,15 @@
+     if (m_config && !m_config->empty() && m_config->at(0).pixelFormat == libcamera::formats::YVU420) {
+         auto still = m_camera->generateConfiguration({libcamera::StreamRole::StillCapture});
+         if (still && !still->empty() && still->at(0).pixelFormat == libcamera::formats::YVU420
+-            && still->at(0).size > m_config->at(0).size)
++            && still->at(0).size > m_config->at(0).size) {
++            still->at(0).bufferCount = 1;
+             m_stillConfig = std::move(still);
++        }
+     }
+-    if (int ret = startStream(false); ret < 0)
++    if (int ret = startStream(false); ret < 0) {
++        m_previewAllocator.reset();
+         setError(ret);
++    }
+ }
+ 
+ int Worker::startStream(bool still)
+@@ -439,7 +443,7 @@
+     startViewFinder();
+ }
+ 
+-bool Worker::stopStream()
++bool Worker::stopStream(bool keepPreview)
+ {
+     qDebug() << "stop view finder";
+     m_framePollTimer->stop();
+@@ -467,10 +471,11 @@
+ 
+     m_mappedBuffers.clear();
+ 
+-    if (m_allocator) {
+-        m_allocator->free(m_stream);
+-        delete m_allocator;
+-        m_allocator = nullptr;
++    if (keepPreview) {
++        m_previewLayout = m_config->at(0);
++        m_previewAllocator = std::move(m_allocator);
++    } else {
++        m_allocator.reset();
+     }
+ 
+     m_stream = nullptr;
+@@ -496,6 +501,7 @@
+ void Worker::stopViewFinder()
+ {
+     m_fallback = {};
++    m_previewAllocator.reset();
+     m_stillConfig.reset();
+     if (!stopStream())
+         return;
+@@ -701,16 +707,25 @@
+     qDebug() << "create req" << QThread::currentThread()->currentThreadId();
+ 
+     // FrameBufferAllocator creates FrameBuffer instances that can be used by libcamera to store frames
+-    m_allocator = new libcamera::FrameBufferAllocator(m_camera);
+-
+-    int ret = m_allocator->allocate(m_stream);
+-    if (ret < 0) {
+-        qWarning() << "Can't allocate buffers";
+-        return ret;
++    if (m_previewAllocator && !m_fallback.isValid()) {
++        const auto &layout = m_config->at(0);
++        if (m_previewLayout.stream() == m_stream && m_previewLayout.pixelFormat == layout.pixelFormat
++            && m_previewLayout.size == layout.size && m_previewLayout.stride == layout.stride
++            && m_previewLayout.frameSize == layout.frameSize && m_previewLayout.bufferCount == layout.bufferCount)
++            m_allocator = std::move(m_previewAllocator);
++        else
++            m_previewAllocator.reset();
+     }
+ 
+-    const size_t allocated = m_allocator->buffers(m_stream).size();
+-    qDebug() << "Allocated" << allocated << "buffers for stream";
++    if (!m_allocator) {
++        m_allocator = std::make_unique<libcamera::FrameBufferAllocator>(m_camera);
++        const int ret = m_allocator->allocate(m_stream);
++        if (ret < 0) {
++            qWarning() << "Can't allocate buffers";
++            return ret;
++        }
++        qDebug() << "Allocated" << ret << "buffers for stream";
++    }
+ 
+     // using the created buffers we create a mapping from the buffer to an image
+     for (const std::unique_ptr<libcamera::FrameBuffer> &buffer : m_allocator->buffers(m_stream)) {
+@@ -728,7 +743,7 @@
+             qWarning() << "Can't create request";
+             return -ENOMEM;
+         }
+-        ret = request->addBuffer(m_stream, buffer.get());
++        const int ret = request->addBuffer(m_stream, buffer.get());
+         if (ret < 0) {
+             qWarning() << "Can't set buffer for request";
+             return ret;
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -111,7 +111,7 @@
+ 
+     int configure();
+     int startStream(bool still);
+-    bool stopStream();
++    bool stopStream(bool keepPreview = false);
+     void finishStill(const QVideoFrame &frame);
+ 
+     static const QList<libcamera::PixelFormat> &getNativeFormats();
+@@ -162,7 +162,9 @@
+     int m_focusSerial = 0;
+ 
+     libcamera::Stream *m_stream{};
+-    libcamera::FrameBufferAllocator *m_allocator{};
++    std::unique_ptr<libcamera::FrameBufferAllocator> m_allocator;
++    std::unique_ptr<libcamera::FrameBufferAllocator> m_previewAllocator;
++    libcamera::StreamConfiguration m_previewLayout;
+     std::map<libcamera::FrameBuffer *, std::unique_ptr<Image>> m_mappedBuffers;
+     std::vector<std::unique_ptr<libcamera::Request>> m_requests;
