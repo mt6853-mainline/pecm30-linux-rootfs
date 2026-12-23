@@ -1,0 +1,146 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -66,4 +66,7 @@
+ 		tone_ = -1;
+ 		toneEnabled_ = dip_ && dip_->supportsControl(toneLift);
++		matrix_ = {};
++		matrixEnabled_ = !mono_ && dip_ && dip_->supportsControl(colorMatrix);
++		refreshBalance_ = !mono_ && (raw_ || matrixEnabled_);
+ 		lastMeter_ = 0;
+ 		meterInterval_ = 1;
+@@ -77,4 +80,6 @@
+ 		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
+ 		unsigned int sequence = buffer->metadata().sequence;
++		if (refreshBalance_ && dip_ && stream)
++			readBalance(stream);
+ 		if (raw_ && dip_ && stream && strength_ < 0)
+ 			configureRaw(stream);
+@@ -123,4 +128,5 @@
+ 	static constexpr uint32_t ynrStrength = V4L2_CID_USER_BASE + 0x1240;
+ 	static constexpr uint32_t toneLift = V4L2_CID_USER_BASE + 0x1243;
++	static constexpr uint32_t colorMatrix = V4L2_CID_USER_BASE + 0x1244;
+ 	static constexpr double targetMean = 195.0;
+ 	static constexpr uint32_t lscHorizontal = V4L2_CID_USER_BASE + 0x1241;
+@@ -141,17 +147,88 @@
+ 	};
+ 
+-	void configureRaw(const Stream *stream)
++	using Matrix = std::array<int32_t, 9>;
++
++	struct Anchor {
++		int position;
++		Matrix matrix;
++	};
++
++	void setMatrix(const Stream *stream)
+ 	{
+-		if (!mono_) {
+-			constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
+-			ControlList gains = video_->getControls(ids);
+-			if (gains.contains(ids[0]) && gains.contains(ids[1])) {
+-				red_ = gains.get(ids[0]).get<int32_t>();
+-				blue_ = gains.get(ids[1]).get<int32_t>();
+-				if (dip_->applyControls(stream, gains))
+-					LOG(SimplePipeline, Warning) << "ISP5 still white balance unavailable";
+-			}
++		if (!matrixEnabled_ || !red_ || !blue_)
++			return;
++
++		static constexpr Anchor rear[] = {
++			{ 1273, { 539, -31, 4, -60, 562, 10, 0, -153, 665 } },
++			{ 1868, { 642, -129, -1, -43, 568, -13, 17, -128, 623 } },
++			{ 2593, { 637, -127, 2, -9, 551, -30, 34, -180, 658 } },
++		};
++		static constexpr Anchor front[] = {
++			{ 1348, { 558, -34, -12, -55, 554, 13, -15, -157, 684 } },
++			{ 1884, { 687, -176, 1, -61, 576, -3, -8, -112, 632 } },
++			{ 2584, { 697, -173, -12, -23, 559, -24, 6, -99, 605 } },
++		};
++		static constexpr Anchor auxiliary[] = {
++			{ 1319, { 627, -113, -2, -46, 562, -4, -33, -161, 706 } },
++			{ 1623, { 637, -119, -6, -41, 550, 3, -21, -98, 631 } },
++			{ 2213, { 641, -129, 0, -27, 548, -9, -2, -65, 579 } },
++		};
++		const Anchor *profile;
++		if (sensor_->model() == "ov16a10")
++			profile = rear;
++		else if (sensor_->model() == "imx355")
++			profile = front;
++		else if (sensor_->model() == "gc02k0")
++			profile = auxiliary;
++		else
++			return;
++
++		int position = std::lround(4096.0 * red_ / (red_ + blue_));
++		position = std::clamp(position, profile[0].position, profile[2].position);
++		const Anchor *low = profile + (position > profile[1].position);
++		const Anchor *high = low + 1;
++		double weight = double(position - low->position) / (high->position - low->position);
++		Matrix matrix;
++		for (unsigned int cell = 0; cell < matrix.size(); ++cell)
++			matrix[cell] = std::lround(low->matrix[cell] * (1 - weight) + high->matrix[cell] * weight);
++		for (unsigned int row = 0; row < 3; ++row) {
++			int32_t *coeff = matrix.data() + 3 * row;
++			coeff[row] += 512 - (coeff[0] + coeff[1] + coeff[2]);
+ 		}
++		if (matrix == matrix_)
++			return;
+ 
++		ControlList update;
++		update.set(colorMatrix, Span<const int32_t>{ matrix });
++		if (dip_->applyControls(stream, update)) {
++			LOG(SimplePipeline, Warning) << "ISP5 color matrix unavailable";
++			matrixEnabled_ = false;
++			return;
++		}
++		matrix_ = matrix;
++		LOG(SimplePipeline, Debug) << "ISP5 CCM " << sensor_->model()
++					   << " raw=" << raw_ << " red=" << red_ << " blue=" << blue_
++					   << " position=" << position
++					   << " matrix=" << update.get(colorMatrix).toString();
++	}
++
++	void readBalance(const Stream *stream)
++	{
++		constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
++		ControlList gains = video_->getControls(ids);
++		if (!gains.contains(ids[0]) || !gains.contains(ids[1]))
++			return;
++		if (raw_ && dip_->applyControls(stream, gains)) {
++			LOG(SimplePipeline, Warning) << "ISP5 still white balance unavailable";
++			return;
++		}
++		refreshBalance_ = false;
++		red_ = gains.get(ids[0]).get<int32_t>();
++		blue_ = gains.get(ids[1]).get<int32_t>();
++		setMatrix(stream);
++	}
++
++	void configureRaw(const Stream *stream)
++	{
+ 		if (!dip_->supportsControl(lscHorizontal) || !dip_->supportsControl(lscVertical) ||
+ 		    !dip_->supportsControl(V4L2_CID_DIGITAL_GAIN))
+@@ -464,9 +541,13 @@
+ 			if (update.contains(ids[1]))
+ 				blue_ = update.get(ids[1]).get<int32_t>();
++			setMatrix(stream);
+ 		}
+ 		if (video_->setControls(&update))
+ 			LOG(SimplePipeline, Warning) << "ISP5 white balance update failed";
+-		else if (fast)
+-			meterInterval_ = 4;
++		else {
++			refreshBalance_ = !raw_ && matrixEnabled_;
++			if (fast)
++				meterInterval_ = 4;
++		}
+ 	}
+ 
+@@ -474,4 +555,7 @@
+ 	V4L2VideoDevice *video_;
+ 	V4L2M2MConverter *dip_;
++	Matrix matrix_{};
++	bool matrixEnabled_ = false;
++	bool refreshBalance_ = false;
+ 	int32_t tone_ = -1;
+ 	bool toneEnabled_ = false;
