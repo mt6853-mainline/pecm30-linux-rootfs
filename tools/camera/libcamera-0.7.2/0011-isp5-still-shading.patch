@@ -1,0 +1,118 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -60,6 +60,7 @@
+ 
+ 	void start(const ControlList *initial)
+ 	{
++		rawGains_ = {};
+ 		strength_ = -1;
+ 		candidate_ = -1;
+ 		ae_ = !initial || initial->get(controls::AeEnable).value_or(true);
+@@ -71,16 +72,8 @@
+ 		ae_ = controls.get(controls::AeEnable).value_or(ae_);
+ 		awb_ = !mono_ && controls.get(controls::AwbEnable).value_or(awb_);
+ 		unsigned int sequence = buffer->metadata().sequence;
+-		if (raw_ && !mono_ && dip_ && stream && strength_ < 0) {
+-			constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
+-			ControlList gains = video_->getControls(ids);
+-			if (gains.contains(ids[0]) && gains.contains(ids[1])) {
+-				red_ = gains.get(ids[0]).get<int32_t>();
+-				blue_ = gains.get(ids[1]).get<int32_t>();
+-				if (dip_->applyControls(stream, gains))
+-					LOG(SimplePipeline, Warning) << "ISP5 still white balance unavailable";
+-			}
+-		}
++		if (raw_ && dip_ && stream && strength_ < 0)
++			configureRaw(stream);
+ 		bool measureFrame = !hold && sequence % 5 == 1;
+ 		bool checkGain = dip_ && stream && (strength_ < 0 || sequence % 5 == 1);
+ 		if (!period_ || (!measureFrame && !checkGain))
+@@ -108,6 +101,66 @@
+ 
+ private:
+ 	static constexpr uint32_t ynrStrength = V4L2_CID_USER_BASE + 0x1240;
++	static constexpr uint32_t lscHorizontal = V4L2_CID_USER_BASE + 0x1241;
++	static constexpr uint32_t lscVertical = V4L2_CID_USER_BASE + 0x1242;
++
++	struct RawGains {
++		int32_t digital = 4096;
++		int32_t horizontal = 0;
++		int32_t vertical = 0;
++
++		double scale(unsigned int col, unsigned int row, const Size &size) const
++		{
++			double dx = 2.0 * col / size.width - 1.0;
++			double dy = 2.0 * row / size.height - 1.0;
++			return digital / 4096.0 *
++			       (1.0 + (horizontal * dx * dx + vertical * dy * dy) / 4096.0);
++		}
++	};
++
++	void configureRaw(const Stream *stream)
++	{
++		if (!mono_) {
++			constexpr uint32_t ids[] = { V4L2_CID_RED_BALANCE, V4L2_CID_BLUE_BALANCE };
++			ControlList gains = video_->getControls(ids);
++			if (gains.contains(ids[0]) && gains.contains(ids[1])) {
++				red_ = gains.get(ids[0]).get<int32_t>();
++				blue_ = gains.get(ids[1]).get<int32_t>();
++				if (dip_->applyControls(stream, gains))
++					LOG(SimplePipeline, Warning) << "ISP5 still white balance unavailable";
++			}
++		}
++
++		if (!dip_->supportsControl(lscHorizontal) || !dip_->supportsControl(lscVertical) ||
++		    !dip_->supportsControl(V4L2_CID_DIGITAL_GAIN))
++			return;
++
++		RawGains profile;
++		bool crop = size_ == Size(3264, 1840);
++		if (sensor_->model() == "imx355")
++			profile = crop ? RawGains{ 0x2040, 1621, 500 } : RawGains{ 0x2040, 1653, 913 };
++		else if (sensor_->model() == "ov16a10")
++			profile = crop ? RawGains{ 0x1900, 920, 261 } : RawGains{ 0x1900, 2150, 1093 };
++		else if (sensor_->model() == "gc02m1b")
++			profile = { 0x1028, 1936, 1049 };
++		else if (sensor_->model() == "gc02k0")
++			profile = { 0x1038, 2108, 1070 };
++		else
++			return;
++
++		ControlList update;
++		update.set(V4L2_CID_DIGITAL_GAIN, profile.digital);
++		update.set(lscHorizontal, profile.horizontal);
++		update.set(lscVertical, profile.vertical);
++		if (dip_->applyControls(stream, update)) {
++			LOG(SimplePipeline, Warning) << "ISP5 still shading controls unavailable";
++			return;
++		}
++
++		rawGains_ = profile;
++		LOG(SimplePipeline, Debug) << "ISP5 still gain=" << profile.digital
++					   << " LSC=" << profile.horizontal << "/" << profile.vertical;
++	}
+ 
+ 	double gainFactor(int code) const
+ 	{
+@@ -203,9 +256,11 @@
+ 						      (odd & 1023) + ((odd >> 20) & 1023)) / 4;
+ 
+ 				if (raw_) {
+-					auto level = [](unsigned int sample, unsigned int gain) {
++					double scale = rawGains_.scale(col, row, size_) / 480.0;
++					auto level = [scale](unsigned int sample, unsigned int gain) {
+ 						int value = static_cast<int>(sample & 1023) - 64;
+-						return std::min(1023U, std::max(0, value) * gain / 480);
++						double corrected = value * scale * gain;
++						return static_cast<unsigned int>(std::clamp(corrected, 0.0, 1023.0));
+ 					};
+ 					first = level(even, rggb_ ? red_ : blue_);
+ 					second = level(odd >> 16, rggb_ ? blue_ : red_);
+@@ -331,6 +386,7 @@
+ 	unsigned int stride_ = 0;
+ 	bool rggb_ = false;
+ 	bool raw_ = false;
++	RawGains rawGains_;
+ 	unsigned int red_ = 512;
+ 	unsigned int blue_ = 512;
+ 	bool mono_ = false;
