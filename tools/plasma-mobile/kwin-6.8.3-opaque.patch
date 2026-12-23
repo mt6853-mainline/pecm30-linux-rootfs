@@ -1,0 +1,14 @@
+diff --git a/src/scene/itemrenderer_opengl.cpp b/src/scene/itemrenderer_opengl.cpp
+--- a/src/scene/itemrenderer_opengl.cpp
++++ b/src/scene/itemrenderer_opengl.cpp
+@@ -261,7 +261,9 @@ bool ItemRendererOpenGL::createRenderNode(Item *item, RenderContext *context, con
+                     .geometry = std::move(geometry),
+                     .transformMatrix = context->transformStack.top(),
+                     .opacity = context->opacityStack.top(),
+-                    .hasAlpha = surfaceItem->hasAlphaChannel(),
++                    .hasAlpha = surfaceItem->hasAlphaChannel()
++                        && (surfaceItem->bufferSourceBox() != RectF(QPointF(), surfaceItem->bufferSize())
++                            || !surfaceItem->opaque().contains(surfaceItem->rect())),
+                     .colorDescription = item->colorDescription(),
+                     .renderingIntent = item->renderingIntent(),
+                     .bufferReleasePoint = texture->releasePoint(),

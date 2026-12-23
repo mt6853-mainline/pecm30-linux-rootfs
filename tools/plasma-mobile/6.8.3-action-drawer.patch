@@ -1,0 +1,11 @@
+--- a/ActionDrawer.qml
++++ b/ActionDrawer.qml
+@@ -98,7 +98,7 @@
+     /**
+      * The mode of the action drawer (portrait or landscape).
+      */
+-    property int mode: (height > width && width <= largePortraitThreshold) ? MobileShell.ActionDrawer.Portrait : MobileShell.ActionDrawer.Landscape
++    property int mode: (height > width && width <= largePortraitThreshold) ? 0 : 1
+
+     /**
+      * At some point, even if the screen is technically portrait, if we have a ton of width it'd be best to just show the landscape mode.
