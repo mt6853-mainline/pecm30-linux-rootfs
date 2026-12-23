@@ -1,0 +1,131 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -64,4 +64,6 @@
+ 		strength_ = -1;
+ 		candidate_ = -1;
++		lastMeter_ = 0;
++		meterInterval_ = 1;
+ 		ae_ = !initial || initial->get(controls::AeEnable).value_or(true);
+ 		awb_ = !mono_ && (!initial || initial->get(controls::AwbEnable).value_or(true));
+@@ -75,5 +77,5 @@
+ 		if (raw_ && dip_ && stream && strength_ < 0)
+ 			configureRaw(stream);
+-		bool measureFrame = !hold && sequence % 5 == 1;
++		bool measureFrame = !hold && sequence - lastMeter_ >= meterInterval_;
+ 		bool checkGain = dip_ && stream && (strength_ < 0 || sequence % 5 == 1);
+ 		if (!period_ || (!measureFrame && !checkGain))
+@@ -87,5 +89,9 @@
+ 				denoise(stream, current.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>(), sequence);
+ 		}
+-		if (!measureFrame || (!ae_ && !awb_))
++		if (!measureFrame)
++			return;
++		lastMeter_ = sequence;
++		meterInterval_ = 5;
++		if (!ae_ && !awb_)
+ 			return;
+ 
+@@ -94,8 +100,10 @@
+ 			return;
+ 
+-		if (ae_)
+-			expose(stats, current);
++		if (ae_ && expose(stats, current)) {
++			meterInterval_ = 4;
++			return;
++		}
+ 		if (awb_ && stats.neutral >= stats.count / 12 && stats.neutral >= 32)
+-			balance(stats, buffer->metadata().sequence, stream);
++			balance(stats, sequence, stream);
+ 	}
+ 
+@@ -284,9 +292,9 @@
+ 	}
+ 
+-	void expose(const Stats &stats, const ControlList &current)
++	bool expose(const Stats &stats, const ControlList &current)
+ 	{
+ 		constexpr uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
+ 		if (!current.contains(ids[0]) || !current.contains(ids[1]))
+-			return;
++			return false;
+ 
+ 		unsigned int tail = 0;
+@@ -299,5 +307,7 @@
+ 		double mean = static_cast<double>(stats.sum) / stats.count;
+ 		double ratio = std::min(195.0 / std::max(1.0, mean), 880.0 / (16 * bin + 8));
+-		ratio = std::clamp(std::pow(ratio, 0.75), 0.4, 2.5);
++		bool fast = !raw_ && (ratio < 0.8 || ratio > 1.25);
++		ratio = fast ? std::clamp(std::pow(ratio, 0.93), 1.0 / 3.2, 3.2)
++			     : std::clamp(std::pow(ratio, 0.75), 0.4, 2.5);
+ 
+ 		int lines = current.get(ids[0]).get<int32_t>();
+@@ -313,7 +323,7 @@
+ 		if ((!sony && unity <= 0) || (sony && gain >= 1024) ||
+ 		    minLines < 1 || maxLines < minLines)
+-			return;
++			return false;
+ 		if (std::abs(ratio - 1.0) < 0.055 && lines <= maxLines)
+-			return;
++			return false;
+ 
+ 		double factor = gainFactor(gain);
+@@ -326,5 +336,5 @@
+ 		code = std::clamp(code, unity, maxGain);
+ 		if (shutter == lines && code == gain)
+-			return;
++			return false;
+ 		ControlList update(limits);
+ 		update.set(ids[0], shutter);
+@@ -332,6 +342,9 @@
+ 		LOG(SimplePipeline, Debug) << "ISP5 AE mean=" << mean << " p97=" << bin * 16
+ 					   << " lines=" << shutter << " gain=" << code;
+-		if (sensor_->setControls(&update))
++		if (sensor_->setControls(&update)) {
+ 			LOG(SimplePipeline, Warning) << "ISP5 exposure update failed";
++			return false;
++		}
++		return fast;
+ 	}
+ 
+@@ -343,14 +356,21 @@
+ 			return;
+ 
++		double red = stats.red.median(stats.weight);
++		double blue = stats.blue.median(stats.weight);
++		bool fast = !raw_ && sequence >= 15 && stats.neutral * 3 >= stats.count &&
++			    std::min(red, blue) < 0.94 && std::max(red, blue) > 1.06;
+ 		ControlList update(video_->controls());
+ 		for (uint32_t id : ids) {
+-			const Chromaticity &channel = id == ids[0] ? stats.red : stats.blue;
+-			double ratio = channel.median(stats.weight);
++			double ratio = id == ids[0] ? red : blue;
+ 			if (std::abs(ratio - 1.0) < 0.02)
+ 				continue;
+ 			int gain = current.get(id).get<int32_t>();
+-			double scale = sequence < 15
+-					     ? std::clamp(1.0 / ratio, 0.80, 1.25)
+-					     : std::clamp(1.0 / std::sqrt(ratio), 0.90, 1.11);
++			double scale;
++			if (sequence < 15)
++				scale = std::clamp(1.0 / ratio, 0.80, 1.25);
++			else if (fast)
++				scale = std::clamp(std::pow(ratio, -0.85), 0.82, 1.22);
++			else
++				scale = std::clamp(1.0 / std::sqrt(ratio), 0.90, 1.11);
+ 			int code = std::clamp<int>(std::lround(gain * scale), 448, 1792);
+ 			if (code == gain)
+@@ -374,4 +394,6 @@
+ 		if (video_->setControls(&update))
+ 			LOG(SimplePipeline, Warning) << "ISP5 white balance update failed";
++		else if (fast)
++			meterInterval_ = 4;
+ 	}
+ 
+@@ -382,4 +404,6 @@
+ 	int32_t candidate_ = -1;
+ 	unsigned int lastCheck_ = 0;
++	unsigned int lastMeter_ = 0;
++	unsigned int meterInterval_ = 1;
+ 	int period_;
+ 	Size size_;

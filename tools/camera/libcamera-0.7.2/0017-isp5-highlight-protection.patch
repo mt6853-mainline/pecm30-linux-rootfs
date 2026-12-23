@@ -1,0 +1,145 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -64,4 +64,6 @@
+ 		strength_ = -1;
+ 		candidate_ = -1;
++		tone_ = -1;
++		toneEnabled_ = dip_ && dip_->supportsControl(toneLift);
+ 		lastMeter_ = 0;
+ 		meterInterval_ = 1;
+@@ -78,6 +80,7 @@
+ 			configureRaw(stream);
+ 		bool measureFrame = !hold && sequence - lastMeter_ >= meterInterval_;
++		bool firstTone = ae_ && toneEnabled_ && tone_ < 0 && stream;
+ 		bool checkGain = dip_ && stream && (strength_ < 0 || sequence % 5 == 1);
+-		if (!period_ || (!measureFrame && !checkGain))
++		if (!period_ || (!measureFrame && !checkGain && !firstTone))
+ 			return;
+ 
+@@ -89,8 +92,10 @@
+ 				denoise(stream, current.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>(), sequence);
+ 		}
+-		if (!measureFrame)
++		if (!measureFrame && !firstTone)
+ 			return;
+-		lastMeter_ = sequence;
+-		meterInterval_ = 5;
++		if (measureFrame) {
++			lastMeter_ = sequence;
++			meterInterval_ = 5;
++		}
+ 		if (!ae_ && !awb_)
+ 			return;
+@@ -100,5 +105,12 @@
+ 			return;
+ 
+-		if (ae_ && expose(stats, current)) {
++		double highlights = 0;
++		if (ae_ && toneEnabled_ && stream) {
++			highlights = stats.highlights();
++			setTone(stream, stats.mean(), highlights, buffer->metadata());
++		}
++		if (!measureFrame)
++			return;
++		if (ae_ && expose(stats, current, highlights)) {
+ 			meterInterval_ = 4;
+ 			return;
+@@ -110,4 +122,6 @@
+ private:
+ 	static constexpr uint32_t ynrStrength = V4L2_CID_USER_BASE + 0x1240;
++	static constexpr uint32_t toneLift = V4L2_CID_USER_BASE + 0x1243;
++	static constexpr double targetMean = 195.0;
+ 	static constexpr uint32_t lscHorizontal = V4L2_CID_USER_BASE + 0x1241;
+ 	static constexpr uint32_t lscVertical = V4L2_CID_USER_BASE + 0x1242;
+@@ -239,6 +253,62 @@
+ 		Chromaticity red;
+ 		Chromaticity blue;
++
++		double mean() const
++		{
++			return static_cast<double>(sum) / count;
++		}
++
++		double highlights() const
++		{
++			unsigned int skip = count / 200;
++			unsigned int window = std::max(1U, count / 200);
++			unsigned int remaining = window;
++			unsigned int total = 0;
++			for (int bin = 63; bin >= 0 && remaining; --bin) {
++				unsigned int ignored = std::min(skip, histogram[bin]);
++				skip -= ignored;
++				unsigned int used = std::min(remaining, histogram[bin] - ignored);
++				total += used * (16 * bin + 8);
++				remaining -= used;
++			}
++			return static_cast<double>(total) / window;
++		}
+ 	};
+ 
++	void setTone(const Stream *stream, double mean, double highlights,
++		     const FrameMetadata &metadata)
++	{
++		double lift = std::clamp((targetMean / std::max(1.0, mean) - 1.0) / 0.4, 0.0, 1.0);
++		double weight = std::clamp((highlights - 704.0) / 96.0, 0.0, 1.0);
++		int32_t level = std::lround(16 * lift * weight);
++		bool fromPreview = raw_ && tone_ < 0 && previewTime_ &&
++				   metadata.timestamp >= previewTime_ &&
++				   metadata.timestamp - previewTime_ <= 500000000 &&
++				   std::abs(mean - previewMean_) <= 0.2 * previewMean_;
++		if (fromPreview)
++			level = previewTone_;
++		if (!raw_) {
++			previewTime_ = metadata.timestamp;
++			previewMean_ = mean;
++		}
++		if (tone_ == level || (tone_ >= 0 && level && std::abs(tone_ - level) == 1))
++			return;
++
++		ControlList update;
++		update.set(toneLift, level);
++		if (dip_->applyControls(stream, update)) {
++			LOG(SimplePipeline, Warning) << "ISP5 tone control unavailable";
++			toneEnabled_ = false;
++			previewTime_ = 0;
++			return;
++		}
++		tone_ = level;
++		if (!raw_)
++			previewTone_ = level;
++		LOG(SimplePipeline, Debug) << "ISP5 tone seq=" << metadata.sequence
++					   << " mean=" << mean << " highlights=" << highlights
++					   << " lift=" << level << " fromPreview=" << fromPreview;
++	}
++
+ 	bool measure(FrameBuffer *buffer, Stats &stats) const
+ 	{
+@@ -292,5 +362,5 @@
+ 	}
+ 
+-	bool expose(const Stats &stats, const ControlList &current)
++	bool expose(const Stats &stats, const ControlList &current, double highlights)
+ 	{
+ 		constexpr uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
+@@ -305,6 +375,9 @@
+ 				break;
+ 		}
+-		double mean = static_cast<double>(stats.sum) / stats.count;
+-		double ratio = std::min(195.0 / std::max(1.0, mean), 880.0 / (16 * bin + 8));
++		double mean = stats.mean();
++		double average = std::max(1.0, mean);
++		double ratio = std::min(targetMean / average, 880.0 / (16 * bin + 8));
++		if (toneEnabled_ && highlights > 0)
++			ratio = std::min(ratio, std::max(136.0 / average, 856.0 / highlights));
+ 		bool fast = !raw_ && (ratio < 0.8 || ratio > 1.25);
+ 		ratio = fast ? std::clamp(std::pow(ratio, 0.93), 1.0 / 3.2, 3.2)
+@@ -401,4 +474,9 @@
+ 	V4L2VideoDevice *video_;
+ 	V4L2M2MConverter *dip_;
++	int32_t tone_ = -1;
++	bool toneEnabled_ = false;
++	uint64_t previewTime_ = 0;
++	double previewMean_ = 0;
++	int32_t previewTone_ = 0;
+ 	int32_t strength_ = -1;
+ 	int32_t candidate_ = -1;
