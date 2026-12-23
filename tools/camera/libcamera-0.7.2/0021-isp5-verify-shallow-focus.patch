@@ -1,0 +1,79 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5_af.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -266,4 +266,5 @@
+ 	{
+ 		verifying_ = false;
++		shallowPeak_ = 0;
+ 		fineStep_ = 0;
+ 		points_.clear();
+@@ -329,4 +330,16 @@
+ 	}
+ 
++	bool supportedPeak() const
++	{
++		int peak = points_.at(shallowPeak_);
++		for (int direction : { -1, 1 }) {
++			int coarse = points_.at(shallowPeak_ + direction * coarseStride);
++			int fine = points_.at(shallowPeak_ + direction * fineStride);
++			if (fine == INT32_MAX || fine < coarse + 0.05 * peak || fine > 1.05 * peak)
++				return false;
++		}
++		return true;
++	}
++
+ 	void sample(int score)
+ 	{
+@@ -335,5 +348,5 @@
+ 			int peak = points_.at(position_);
+ 			bool verified = score >= peak * 0.75;
+-			if (fitted_) {
++			if (fitted_ || shallowPeak_) {
+ 				verified = std::abs(first_ - peak) <= 0.05 * peak &&
+ 					   std::abs(score_ - peak) <= 0.05 * peak;
+@@ -362,19 +375,35 @@
+ 			return;
+ 
+-		fitted_ = centeredPeak(best);
++		fitted_ = !shallowPeak_ && centeredPeak(best);
+ 		if (!fitted_) {
+ 			if (!fineStep_) {
+-				if (points_.at(best) < 4096 || points_.at(best) < 1.25 * worst) {
++				auto lower = points_.find(best - coarseStride);
++				auto upper = points_.find(best + coarseStride);
++				int peak = points_.at(best);
++				if (peak < 4096) {
+ 					finish(false);
+ 					return;
+ 				}
+-				auto lower = points_.find(best - coarseStride);
+-				auto upper = points_.find(best + coarseStride);
++				if (peak < 1.25 * worst) {
++					if (blocks_.isNull() || peak == INT32_MAX ||
++					    lower == points_.end() || upper == points_.end() ||
++					    std::min(lower->second, upper->second) < strongSignal ||
++					    std::max(lower->second, upper->second) > 0.90 * peak) {
++						finish(false);
++						return;
++					}
++					shallowPeak_ = best;
++					LOG(SimplePipeline, Debug) << "ISP5 AF refining shallow peak dac=" << best;
++				}
+ 				fineStep_ = upper != points_.end() &&
+ 					    (lower == points_.end() || upper->second > lower->second)
+ 						    ? -fineStride : fineStride;
+ 			}
+-			if (probe(best, fineStep_))
++			if (probe(shallowPeak_ ? shallowPeak_ : best, fineStep_))
+ 				return;
++			if (shallowPeak_ && !supportedPeak()) {
++				finish(false);
++				return;
++			}
+ 		}
+ 		verifying_ = true;
+@@ -481,4 +510,5 @@
+ 	int lastGood_ = 304;
+ 	int position_ = 0;
++	int shallowPeak_ = 0;
+ 	int fineStep_ = 0;
+ 	int first_ = -1;
