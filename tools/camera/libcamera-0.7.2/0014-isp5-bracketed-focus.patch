@@ -1,0 +1,109 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5_af.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -3,5 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <cstring>
++#include <iterator>
+ #include <map>
+ #include <memory>
+@@ -117,4 +119,7 @@
+ 	static constexpr int minDac = 160;
+ 	static constexpr int maxDac = 544;
++	static constexpr int coarseStride = 48;
++	static constexpr int fineStride = 16;
++	static constexpr int strongSignal = 65536;
+ 	static constexpr unsigned int pitch = 4704;
+ 	static constexpr unsigned int rows = 65;
+@@ -293,9 +298,39 @@
+ 	}
+
++	bool centeredPeak(int best) const
++	{
++		auto peak = points_.find(best);
++		if (peak == points_.begin() || std::next(peak) == points_.end() ||
++		    peak->second < strongSignal || peak->second == INT32_MAX)
++			return false;
++
++		auto lower = std::prev(peak);
++		auto upper = std::next(peak);
++		int left = best - lower->first;
++		int right = upper->first - best;
++		if ((left == fineStride && right == fineStride) ||
++		    lower->second < strongSignal || upper->second < strongSignal)
++			return false;
++
++		double rise = double(peak->second - lower->second) / left;
++		double fall = double(peak->second - upper->second) / right;
++		double minCurvature = 0.15 * peak->second / (coarseStride * coarseStride);
++		if (rise < minCurvature * left || fall < minCurvature * right)
++			return false;
++
++		double offset = (right * rise - left * fall) / (2 * (rise + fall));
++		return std::abs(offset) <= fineStride / 4;
++	}
++
+ 	void sample(int score)
+ 	{
+ 		LOG(SimplePipeline, Debug) << "ISP5 AF sample dac=" << position_ << " score=" << score;
+ 		if (verifying_) {
+-			finish(score >= points_.at(position_) * 0.75);
++			int peak = points_.at(position_);
++			if (fitted_)
++				finish(std::abs(first_ - peak) <= 0.05 * peak &&
++				       std::abs(score_ - peak) <= 0.05 * peak);
++			else
++				finish(score >= peak * 0.75);
+ 			return;
+ 		}
+@@ -309,19 +344,23 @@
+ 			worst = std::min(worst, value);
+ 		}
+-		if (!fineStep_) {
+-			if (probe(best, 48))
+-				return;
+-			if (points_.at(best) < 4096 || points_.at(best) < 1.25 * worst) {
+-				finish(false);
+-				return;
++		if (!fineStep_ && probe(best, coarseStride))
++			return;
++
++		fitted_ = centeredPeak(best);
++		if (!fitted_) {
++			if (!fineStep_) {
++				if (points_.at(best) < 4096 || points_.at(best) < 1.25 * worst) {
++					finish(false);
++					return;
++				}
++				auto lower = points_.find(best - coarseStride);
++				auto upper = points_.find(best + coarseStride);
++				fineStep_ = upper != points_.end() &&
++					    (lower == points_.end() || upper->second > lower->second)
++						    ? -fineStride : fineStride;
+ 			}
+-			auto lower = points_.find(best - 48);
+-			auto upper = points_.find(best + 48);
+-			fineStep_ = upper != points_.end() &&
+-				    (lower == points_.end() || upper->second > lower->second)
+-					    ? -16 : 16;
++			if (probe(best, fineStep_))
++				return;
+ 		}
+-		if (probe(best, fineStep_))
+-			return;
+ 		verifying_ = true;
+ 		move(best, true);
+@@ -359,5 +398,5 @@
+ 			if (timestamp < ready_.time_since_epoch())
+ 				return;
+-			if (first_ < 0 && !verifying_ && score_ >= 65536)
++			if (first_ < 0 && !verifying_ && score_ >= strongSignal)
+ 				sample(score_);
+ 			else if (first_ < 0)
+@@ -396,4 +435,5 @@
+ 	bool running_ = false;
+ 	bool verifying_ = false;
++	bool fitted_ = false;
+ 	int mode_ = -1;
+ 	int state_ = controls::AfStateIdle;

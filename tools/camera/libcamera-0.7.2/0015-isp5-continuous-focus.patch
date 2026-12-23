@@ -1,0 +1,122 @@
+--- a/src/libcamera/pipeline/simple/mtk_isp5_af.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5_af.h
+@@ -259,4 +259,10 @@
+ 		state_ = controls::AfStateScanning;
+ 		elapsed_ = 0;
++		retried_ = false;
++		startSweep(reusePosition);
++	}
++
++	void startSweep(bool reusePosition)
++	{
+ 		verifying_ = false;
+ 		fineStep_ = 0;
+@@ -292,6 +298,6 @@
+ 			pause_ = controls::AfPauseStatePaused;
+ 		reference_ = score_;
+-		cooldown_ = 60;
+-		changed_ = 0;
++		cooldown_ = success && reference_ >= strongSignal ? 6 : 60;
++		resetTracking();
+ 		LOG(SimplePipeline, Debug) << "ISP5 AF " << (success ? "locked" : "failed")
+ 					   << " dac=" << position_ << " score=" << score_;
+@@ -328,9 +334,18 @@
+ 		if (verifying_) {
+ 			int peak = points_.at(position_);
+-			if (fitted_)
+-				finish(std::abs(first_ - peak) <= 0.05 * peak &&
+-				       std::abs(score_ - peak) <= 0.05 * peak);
+-			else
+-				finish(score >= peak * 0.75);
++			bool verified = score >= peak * 0.75;
++			if (fitted_) {
++				verified = std::abs(first_ - peak) <= 0.05 * peak &&
++					   std::abs(score_ - peak) <= 0.05 * peak;
++				if (!verified && !retried_ && mode_ == controls::AfModeContinuous &&
++				    score >= strongSignal && std::abs(first_ - score_) <= 0.05 * score) {
++					LOG(SimplePipeline, Debug) << "ISP5 AF retry after peak drift";
++					retried_ = true;
++					warmup_ = 8;
++					startSweep(true);
++					return;
++				}
++			}
++			finish(verified);
+ 			return;
+ 		}
+@@ -378,4 +393,36 @@
+ 	}
+
++	void resetTracking()
++	{
++		changed_ = 0;
++		stableLoss_ = 0;
++	}
++
++	bool needsRescan()
++	{
++		if (cooldown_) {
++			--cooldown_;
++			return false;
++		}
++
++		bool focused = state_ == controls::AfStateFocused;
++		bool lost = focused && score_ < reference_ * 0.55;
++		bool recovered = state_ == controls::AfStateFailed &&
++				 score_ > std::max(8192.0, reference_ * 1.8);
++		changed_ = lost || recovered ? changed_ + 1 : 0;
++
++		if (!focused || score_ < strongSignal || score_ >= reference_ * 0.75) {
++			stableLoss_ = 0;
++		} else if (!stableLoss_ || std::abs(score_ - lossAnchor_) > lossAnchor_ * 0.10) {
++			lossAnchor_ = score_;
++			stableLoss_ = 1;
++		} else {
++			++stableLoss_;
++		}
++
++		return changed_ >= 12 || stableLoss_ >= 12 ||
++		       (changed_ >= 6 && stableLoss_ >= 6);
++	}
++
+ 	void statsReady(FrameBuffer *buffer)
+ 	{
+@@ -392,6 +439,8 @@
+ 			return;
+ 		}
+-		if (!valid || warmup_ || pause_ == controls::AfPauseStatePaused)
++		if (!valid || warmup_ || pause_ == controls::AfPauseStatePaused) {
++			resetTracking();
+ 			return;
++		}
+
+ 		if (scanning()) {
+@@ -407,15 +456,5 @@
+ 		}
+
+-		if (mode_ != controls::AfModeContinuous)
+-			return;
+-		if (cooldown_) {
+-			--cooldown_;
+-			return;
+-		}
+-		bool lost = state_ == controls::AfStateFocused && score_ < reference_ * 0.55;
+-		bool recovered = state_ == controls::AfStateFailed &&
+-				 score_ > std::max(8192.0, reference_ * 1.8);
+-		changed_ = lost || recovered ? changed_ + 1 : 0;
+-		if (changed_ >= 12)
++		if (mode_ == controls::AfModeContinuous && needsRescan())
+ 			begin();
+ 	}
+@@ -436,4 +475,5 @@
+ 	bool verifying_ = false;
+ 	bool fitted_ = false;
++	bool retried_ = false;
+ 	int mode_ = -1;
+ 	int state_ = controls::AfStateIdle;
+@@ -449,4 +489,6 @@
+ 	unsigned int cooldown_ = 0;
+ 	unsigned int changed_ = 0;
++	unsigned int stableLoss_ = 0;
++	int lossAnchor_ = 0;
+ };
