@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Advanced Reboot
+Name[zh_CN]=高级重启
+Comment=Reboot to Fastboot, Recovery, Normal Linux, or Power Off
+Comment[zh_CN]=重启到 Fastboot、Recovery、正常系统或关机
+Exec=/usr/local/bin/rmx-reboot-gui
+Icon=system-reboot
+Terminal=false
+Categories=System;Utility;
+X-Purism-FormFactor=Workstation;Mobile;

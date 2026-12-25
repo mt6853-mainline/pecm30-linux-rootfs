@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Dual-kernel (7.3 & 4.14) advanced reboot helper for RMX2111 (MT6853).
+
+Uses standard Linux reboot(LINUX_REBOOT_CMD_RESTART2, cmd) so:
+  - Mainline 7.3 sets MT6359 RTC_PDN1 via rtc-mt6397 reboot notifier
+    (FAST_BOOT = BIT(13) for "bootloader", FAC_RESET = BIT(4) for "recovery").
+  - Vendor 4.14 sets the same RTC_PDN1 bits via wd_api.c rtc_mark_fast() /
+    rtc_mark_recovery().
+
+No UFS partitions are written.
+"""
+import argparse
+import ctypes
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+
+LINUX_REBOOT_MAGIC1 = 0xFEE1DEAD
+LINUX_REBOOT_MAGIC2 = 0x28121969
+LINUX_REBOOT_CMD_RESTART = 0x01234567
+LINUX_REBOOT_CMD_POWER_OFF = 0x4321FEDC
+LINUX_REBOOT_CMD_RESTART2 = 0xA1B2C3D4
+SYS_REBOOT_AARCH64 = 142
+
+MODE_MAP = {
+    "normal": ("restart", None),
+    "reboot": ("restart", None),
+    "fastboot": ("restart2", b"bootloader"),
+    "bootloader": ("restart2", b"bootloader"),
+    "recovery": ("restart2", b"recovery"),
+    "poweroff": ("poweroff", None),
+}
+
+
+def invoke_sys_reboot(cmd: int, arg: bytes | None = None) -> int:
+    arch = platform.machine().lower()
+    if arch not in ("aarch64", "arm64"):
+        raise RuntimeError(f"Unsupported architecture for SYS_reboot={SYS_REBOOT_AARCH64}: {arch}")
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    syscall = libc.syscall
+    syscall.restype = ctypes.c_long
+    if arg is not None:
+        buf = ctypes.create_string_buffer(arg)
+        rc = syscall(
+            ctypes.c_long(SYS_REBOOT_AARCH64),
+            ctypes.c_uint(LINUX_REBOOT_MAGIC1),
+            ctypes.c_uint(LINUX_REBOOT_MAGIC2),
+            ctypes.c_uint(cmd),
+            buf,
+        )
+    else:
+        rc = syscall(
+            ctypes.c_long(SYS_REBOOT_AARCH64),
+            ctypes.c_uint(LINUX_REBOOT_MAGIC1),
+            ctypes.c_uint(LINUX_REBOOT_MAGIC2),
+            ctypes.c_uint(cmd),
+            ctypes.c_void_p(0),
+        )
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return 0
+
+
+def try_loginctl(action: str) -> bool:
+    if not shutil.which("loginctl"):
+        return False
+    try:
+        res = subprocess.run(["loginctl", action], timeout=10)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="RMX2111 advanced reboot helper (normal/fastboot/recovery/poweroff)"
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate arguments and print the action without rebooting",
+    )
+    parser.add_argument("mode", choices=sorted(MODE_MAP.keys()))
+    args = parser.parse_args()
+
+    action, payload = MODE_MAP[args.mode]
+
+    if args.dry_run:
+        target = payload.decode("ascii") if payload else "(none)"
+        print(
+            f"[dry-run] mode={args.mode} action={action} cmd={target} "
+            f"kernel={platform.release()} arch={platform.machine()} euid={os.geteuid()}"
+        )
+        return 0
+
+    if os.geteuid() != 0:
+        print("rmx-reboot: must be run as root (try sudo /usr/local/sbin/rmx-reboot ...)", file=sys.stderr)
+        return 1
+
+    os.sync()
+    time.sleep(0.2)
+    os.sync()
+
+    if action == "restart":
+        if try_loginctl("reboot"):
+            return 0
+        invoke_sys_reboot(LINUX_REBOOT_CMD_RESTART)
+    elif action == "poweroff":
+        if try_loginctl("poweroff"):
+            return 0
+        invoke_sys_reboot(LINUX_REBOOT_CMD_POWER_OFF)
+    elif action == "restart2":
+        invoke_sys_reboot(LINUX_REBOOT_CMD_RESTART2, payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
