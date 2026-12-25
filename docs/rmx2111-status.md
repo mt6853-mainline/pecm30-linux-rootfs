@@ -19,15 +19,19 @@ Project `20611` / MediaTek MT6853 / Dimensity 720)**.
 | Boot / DTB | Working | Embedded DTB (`CONFIG_RMX2111_EMBEDDED_DTB=y`) bypasses stock LK DTBO override; packed `Image.gz` + SD-boot initramfs is ~23 MiB (`<= 32 MiB` `boot` partition limit). |
 | Display (`dsi0`) | Working | 1080×2400 JDI NT36672C at 60 Hz (`59.43 Hz`) and 90 Hz (`89.15 Hz`); one-shot seamless LK handoff and DPMS off→on hardware reset recovery (`GPIO86`). |
 | Touchscreen (`spi4.0`) | Working | NT36672C SPI DMA single 78-byte event read without `set_page` in IRQ; Schmitt trigger on SPI4 pins, `GPIO33` reset + `GPIO43` high, 120 ns CS hold/inactive timing; reloads firmware cleanly on DPMS off→on. |
-| GPU (`panfrost`) | Working | Native Mesa 25.0.7 Panfrost (`Mali-G57`, OpenGL ES 3.1). `gpu_opp_table` limited to validated `390 / 520 / 650 / 730 MHz` (`simple_ondemand` with MT6853 GPU mux fix). `glmark2-es2-wayland`: `build` 726 FPS / `texture` 726 FPS / Score 725. |
+| GPU (`panfrost`) | Working | Native Mesa 25.0.7 Panfrost (`Mali-G57`, OpenGL ES 3.1 / desktop OpenGL 3.1). `gpu_opp_table` limited to validated `390 / 520 / 650 / 730 MHz` (`simple_ondemand` with MT6853 GPU mux fix). `glmark2-es2-wayland`: `build` 726 FPS / `texture` 726 FPS / Score 725. |
 | Desktop (Phosh) | Working | `gles2` (Panfrost) default with automatic `pixman` crash fallback, `90 Hz` (`wlr-randr`), `250%` scaling (`scale = 2.5`). |
-| Backlight | Working | `/sys/class/backlight/14013000.dsi.0` (`max_brightness = 4095`). |
+| Video Player (`mpv`) | Working | Dual-kernel `rmx-mpv` wrapper uses native Panfrost OpenGL Wayland (`--vo=gpu --gpu-context=wayland --gpu-api=opengl`) on mainline 7.3 without 4.14 `malisx2` Vulkan or `librmx_v4l2_ion.so`. |
+| Backlight | Working | `/sys/class/backlight/14013000.dsi.0` (`max_brightness = 4095`); `rmx-brightness-daemon` auto-discovers `/sys/class/backlight/*` on mainline. |
+| Audio (`mt6853_mt6359`) | Working | ALSA UCM2 (`MediaTek/mt6853-mt6359`) + WirePlumber 0.4 Lua rule (`api.alsa.disable-mmap = true` scoped to `mt6853_mt6359`). Loudspeaker playback, internal microphone capture (`arecord hw:0,10`), and `aw87339` PA verified live; 3.5 mm jack auto-switch pending test. |
+| Bluetooth (`hci0`) | Working | `btmtkuart` HCI 5.2 scanning verified live; factory `BT_Addr` extracted from `proinfo` offset 104 via `bootstrap_bt_addr()` in `rmx2111-sdboot-init` and confirmed active on cold boot. |
 | Wi-Fi (`wlan0`) | Working | MT6631 CONNSYS STA association and networking; factory NVRAM read-only from `nvdata`. |
+| Sensors (`iio-sensor-proxy`) | Working | `lsm6dsm` accel/gyro, `stk33502` ALS (`38.4 lux` live, auto-brightness claimed) & proximity (`PROXIMITY_NEAR_LEVEL=250` udev rule, `HasProximity: true`), `mmc5603` magnetometer raw read verified. Orientation `mount-matrix` and proximity near threshold pending fine calibration. |
+| Flash LED (`white:flash`) | Working | Dual MT6360 flash LEDs (`white:flash`, `white:flash_1`) pulse verified live. |
+| Haptics (`regulator-haptic`) | Working | MT6359 `vibr` LDO (`1.2 V` → `2.8 V`) `FF_RUMBLE` double-pulse verified live. |
+| Keys / RTC / USB-C PD | Working | `mtk-pmic-keys`, `gpio-keys`, `rtc0` accurate date/time, `mt6360-tcpc` Type-C PD partner detection. |
 | USB Gadget | Working | ACM+ECM composite (`18d1:4ee7`), `usb0` + `/dev/ttyACM0` serial shell. |
-| Audio | Enumerated, pending test | `mt6853_mt6359` sound card, headset jack, and `aw87339` PA node present. |
-| Bluetooth (`hci0`) | Enumerated, pending test | `btmtkuart` initializes cleanly; scanning/pairing/audio pending test. |
-| Battery / Charging / USB-C | Enumerated, pending test | MT6360 charger, ADC, TCPC, and `battery` power supply report voltage/capacity/charging status. |
-| Sensors / Keys / Haptics | Enumerated, pending test | IIO devices (`lsm6dsm`, `mmc5603`, `stk33502`), `mtk-pmic-keys`, `gpio-keys`, `regulator-haptic` present. |
+| Battery / Fuel Gauge | Working | `ti,bq27541@55` on `i2c7` (`100 kHz`, `GPIO111/112` pinctrl) probed cleanly and reports hardware SOC, voltage, current, learned full capacity, and real battery temperature (e.g. `36.5 °C`); `mt6360` charger drops the invalid `MT6359_AUXADC_BAT_TEMP` channel (eliminating bogus `104.8 °C`). |
 | Cameras | Not implemented | Disabled in `mt6853-rmx2111.dts` (different sensors from PECM30). Upstream ISP5/DIP/JPEG encoder support can be reused. |
 | Fingerprint | Not implemented | Side-mounted fingerprint sensor DTS/driver not yet wired up. |
 | Cellular / Modem / GNSS | Not implemented | Reserved memory regions present; ModemManager/RIL integration not yet tested on RMX2111. |
@@ -55,6 +59,16 @@ ensure the output stays `<= 32 MiB`.
   resolves to `panfrost`, skip 4.14 `zink-env.sh` overrides (`GALLIUM_DRIVER=zink`,
   `MESA_LOADER_DRIVER_OVERRIDE=zink`, `WLR_DRM_NO_MODIFIERS=1`, and any 4.14
   `dma-buf` `LD_PRELOAD` shim) so Phoc uses native Mesa Panfrost.
+- **`rmx-mpv`**: On Panfrost, skip `librmx_v4l2_ion.so` and `malisx2_icd.json`
+  and run `--vo=gpu --gpu-context=wayland --gpu-api=opengl`.
+- **Audio**: Install `MediaTek/mt6853-mt6359`, `conf.d/mt6853mt6359`, and
+  `conf.d/mt8192_mt6359` without touching 4.14's `conf.d/mt6853-mt6359/`; add
+  WirePlumber 0.4 rule setting `api.alsa.disable-mmap = true` only for
+  `alsa.card_name == "mt6853_mt6359"`.
+- **Sensors**: When `/dev/hf_manager` is absent, trigger
+  `udevadm trigger --subsystem-match=iio --action=add` and start
+  `/usr/sbin/iio-sensor-proxy`; configure `PROXIMITY_NEAR_LEVEL` for `stk33502`
+  in `/etc/udev/rules.d/81-rmx2111-sensors.rules`.
 - **Backlight discovery**: Check `/sys/class/backlight/lcd-backlight` and
   `/sys/class/leds/lcd-backlight` first, then fall back to scanning
   `/sys/class/backlight/*` (matches `14013000.dsi.0` on mainline 7.3).
