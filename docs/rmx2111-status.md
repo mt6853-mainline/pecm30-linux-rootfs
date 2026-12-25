@@ -23,15 +23,15 @@ Project `20611` / MediaTek MT6853 / Dimensity 720)**.
 | Desktop (Phosh) | Working | `gles2` (Panfrost) default with automatic `pixman` crash fallback, `90 Hz` (`wlr-randr`), `250%` scaling (`scale = 2.5`). |
 | Video Player (`mpv`) | Working | Dual-kernel `rmx-mpv` wrapper uses native Panfrost OpenGL Wayland (`--vo=gpu --gpu-context=wayland --gpu-api=opengl`) on mainline 7.3 without 4.14 `malisx2` Vulkan or `librmx_v4l2_ion.so`. |
 | Backlight | Working | `/sys/class/backlight/14013000.dsi.0` (`max_brightness = 4095`); `rmx-brightness-daemon` auto-discovers `/sys/class/backlight/*` on mainline. |
-| Audio (`mt6853_mt6359`) | Working | ALSA UCM2 (`MediaTek/mt6853-mt6359`) + WirePlumber 0.4 Lua rule (`api.alsa.disable-mmap = true` scoped to `mt6853_mt6359`). Loudspeaker playback, internal microphone capture (`arecord hw:0,10`), and `aw87339` PA verified live; 3.5 mm jack auto-switch pending test. |
+| Audio (`mt6853_mt6359`) | Working | Unified `hw:0,0` (`DL1`) ALSA UCM2 (`MediaTek/mt6853-mt6359/HiFi.conf`) with `ConflictingDevice` across `Speaker`, `Earpiece`, and `Headphone`, bare hardware `PlaybackVolume` bindings (`Lineout Volume`, `Handset Volume`, `Headset Volume`), and `-10 dB` (`0`) enable/disable gain floor to suppress unplug bursts; WirePlumber 0.4 Lua rule keeps `api.alsa.disable-mmap = true` scoped to `mt6853_mt6359`. Loudspeaker playback, internal microphone capture (`arecord hw:0,10`), `aw87339` PA, and 3.5 mm jack auto-switch verified live. |
 | Bluetooth (`hci0`) | Working | `btmtkuart` HCI 5.2 scanning verified live; factory `BT_Addr` extracted from `proinfo` offset 104 via `bootstrap_bt_addr()` in `rmx2111-sdboot-init` and confirmed active on cold boot. |
 | Wi-Fi (`wlan0`) | Working | MT6631 CONNSYS STA association and networking; factory NVRAM read-only from `nvdata`. |
-| Sensors (`iio-sensor-proxy`) | Working | `lsm6dsm` accel/gyro, `stk33502` ALS (`38.4 lux` live, auto-brightness claimed) & proximity (`PROXIMITY_NEAR_LEVEL=250` udev rule, `HasProximity: true`), `mmc5603` magnetometer raw read verified. Orientation `mount-matrix` and proximity near threshold pending fine calibration. |
+| Sensors (`iio-sensor-proxy`) | Working | `lsm6dsm` accel/gyro (`mount-matrix` calibrated to RMX2111 stock `direction=3`: `0, 1, 0; -1, 0, 0; 0, 0, 1`), `mmc5603` magnetometer (`direction=2`: `-1, 0, 0; 0, -1, 0; 0, 0, 1`, PECM30 unit-specific `hard-iron-offset` removed), `stk33502` ALS (`6.4–38.4 lux` live, auto-brightness claimed) & proximity (`PROXIMITY_NEAR_LEVEL=220` in `81-rmx2111-sensors.rules`, open-air `~172–174` vs face-near `206–324`). |
 | Flash LED (`white:flash`) | Working | Dual MT6360 flash LEDs (`white:flash`, `white:flash_1`) pulse verified live. |
 | Haptics (`regulator-haptic`) | Working | MT6359 `vibr` LDO (`1.2 V` → `2.8 V`) `FF_RUMBLE` double-pulse verified live. |
 | Keys / RTC / USB-C PD | Working | `mtk-pmic-keys`, `gpio-keys`, `rtc0` accurate date/time, `mt6360-tcpc` Type-C PD partner detection. |
 | USB Gadget | Working | ACM+ECM composite (`18d1:4ee7`), `usb0` + `/dev/ttyACM0` serial shell. |
-| Battery / Fuel Gauge | Working | `ti,bq27541@55` on `i2c7` (`100 kHz`, `GPIO111/112` pinctrl) probed cleanly and reports hardware SOC, voltage, current, learned full capacity, and real battery temperature (e.g. `36.5 °C`); `mt6360` charger drops the invalid `MT6359_AUXADC_BAT_TEMP` channel (eliminating bogus `104.8 °C`). |
+| Battery / Fuel Gauge | Working | `ti,bq27541@55` on `i2c7` (`100 kHz`, `GPIO111/112` pinctrl) probed cleanly and reports hardware SOC, voltage, current, learned full capacity (`~19.15 Wh`), and real battery temperature (e.g. `35.9 °C`); synthetic `mt6360` `battery` psy dropped so UPower `DisplayDevice` tracks `bq27541-0` exclusively. |
 | Cameras | Not implemented | Disabled in `mt6853-rmx2111.dts` (different sensors from PECM30). Upstream ISP5/DIP/JPEG encoder support can be reused. |
 | Fingerprint | Not implemented | Side-mounted fingerprint sensor DTS/driver not yet wired up. |
 | Cellular / Modem / GNSS | Not implemented | Reserved memory regions present; ModemManager/RIL integration not yet tested on RMX2111. |
@@ -39,7 +39,7 @@ Project `20611` / MediaTek MT6853 / Dimensity 720)**.
 
 ### Known Minor Issue
 
-- Under large Wayland scanout allocations (e.g., `glmark2`), `mediatek-disp-ovl` logs `swiotlb buffer is full (sz: 2-9 MiB)` warnings in `dmesg`. Rendering and compositor stability are unaffected; DMA mask / IOMMU wiring should be audited separately.
+- Under large Wayland scanout allocations (e.g., `glmark2`), `mediatek-disp-ovl` logs `swiotlb buffer is full (sz: 2-9 MiB)` warnings in `dmesg`. Root cause confirmed: MT6853 OVL hardware and mainline `mtk_disp_ovl.c` use 32-bit physical address registers (`DISP_REG_OVL_ADDR`), while `mt6853-mainline` lacks MT6853 M4U `mtk-iommu` support to map the 8 GiB RAM above 4 GiB into 32-bit IOVA (do not raise `ovl0` DMA mask). Rendering and compositor stability are unaffected; requires a separate M4U `mtk-iommu` port.
 
 ## Kernel Build
 
