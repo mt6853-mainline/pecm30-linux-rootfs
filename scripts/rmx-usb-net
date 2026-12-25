@@ -1,0 +1,40 @@
+#!/bin/sh
+# Bring up USB gadget network (rndis0 on 4.14, usb0 on 7.3) with static
+# 192.168.42.2/24 and an optional BusyBox udhcpd pool (192.168.42.10-50)
+# that never pushes a default gateway or DNS to the host PC.
+
+IP_BIN="$(command -v ip 2>/dev/null || echo /bin/busybox ip)"
+$IP_BIN link set lo up 2>/dev/null || true
+
+for d in rndis0 usb0; do
+    [ -e "/sys/class/net/$d" ] || continue
+    $IP_BIN link set "$d" up 2>/dev/null || true
+    if ! $IP_BIN -4 addr show dev "$d" | grep -q "192\.168\.42\.2/"; then
+        $IP_BIN addr add 192.168.42.2/24 dev "$d" 2>/dev/null || true
+    fi
+    if ! $IP_BIN route show dev "$d" | grep -q "^default "; then
+        $IP_BIN route add default via 192.168.42.1 dev "$d" metric 1000 2>/dev/null || true
+    fi
+
+    conf="/run/udhcpd-$d.conf"
+    lease="/run/udhcpd-$d.leases"
+    pidfile="/run/udhcpd-$d.pid"
+    if [ -x /bin/busybox ]; then
+        pid=""
+        [ -r "$pidfile" ] && pid="$(cat "$pidfile" 2>/dev/null)"
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+            cat > "$conf" <<CONF
+interface $d
+start 192.168.42.10
+end 192.168.42.50
+max_leases 16
+lease_file $lease
+pidfile $pidfile
+opt subnet 255.255.255.0
+opt lease 3600
+CONF
+            : > "$lease"
+            /bin/busybox udhcpd "$conf" >/dev/null 2>&1 || true
+        fi
+    fi
+done
