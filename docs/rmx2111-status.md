@@ -6,7 +6,7 @@ Project `20611` / MediaTek MT6853 / Dimensity 720)**.
 ## Device & Repository Branches
 
 - **Device**: realme V5 (`RMX2111`, Project `20611`), 8 GiB LPDDR4X
-- **Display**: 1080×2400 JDI NT36672C LCD (`60/90 Hz`, `realme,rmx2111-jdi-nt36672c`)
+- **Display**: 1080×2400 JDI NT36672C LCD (`60/90 Hz`, `jdi,nt36672c`)
 - **Touchscreen**: Novatek NT36672C SPI no-flash (`spi4.0`, `tp/20611/FW_NF_NT36672C_JDI.img`)
 - **GPU**: ARM Mali-G57 MC3 (Valhall JM, native `panfrost`)
 - **Kernel**: `mt6853-mainline/linux`, branch `rmx2111-v7.3`, config `rmx2111_defconfig`
@@ -19,7 +19,7 @@ Project `20611` / MediaTek MT6853 / Dimensity 720)**.
 | Boot / DTB | Working | Embedded DTB (`CONFIG_RMX2111_EMBEDDED_DTB=y`) bypasses stock LK DTBO override; packed `Image.gz` + SD-boot initramfs is ~23 MiB (`<= 32 MiB` `boot` partition limit). |
 | Display (`dsi0`) | Working | 1080×2400 JDI NT36672C at 60 Hz (`59.43 Hz`) and 90 Hz (`89.15 Hz`); one-shot seamless LK handoff and DPMS off→on hardware reset recovery (`GPIO86`). |
 | Touchscreen (`spi4.0`) | Working | NT36672C SPI DMA single 78-byte event read without `set_page` in IRQ; Schmitt trigger on SPI4 pins, `GPIO33` reset + `GPIO43` high, 120 ns CS hold/inactive timing; reloads firmware cleanly on DPMS off→on. |
-| GPU (`panfrost`) | Working | Native Mesa 25.0.7 Panfrost (`Mali-G57`, OpenGL ES 3.1 / desktop OpenGL 3.1). `gpu_opp_table` limited to validated `390 / 520 / 650 / 730 MHz` (`simple_ondemand` with MT6853 GPU mux fix). `glmark2-es2-wayland`: `build` 726 FPS / `texture` 726 FPS / Score 725. |
+| GPU (`panfrost`) | Working | Native Mesa 25.0.7 Panfrost (`Mali-G57`, OpenGL ES 3.1 / desktop OpenGL 3.1). `gpu_opp_table` exposes `390 / 520 / 650 / 730 / 800 MHz` (`800 MHz @ 775 mV`, `mt6853_mfgpll_div_table` keeps `postdiv=4` up to `950 MHz`; stock RMX2111 Preloader/MCUPM hardware-rejects `MFGPLL_CON1 > 802 MHz`, so `850 / 932 / 950 MHz` remain deleted). Verified `glmark2-es2-wayland`: `100%` scale @ `730 MHz` Score 725 (`build` 726 / `texture` 726); `250%` scale (`1296×2664`) shader suite (`refract/shadow/ideas`): `520 MHz` 108 → `730 MHz` 124 → `800 MHz` 129 (`ideas` 204 → 237 → 251 FPS). |
 | Desktop (Phosh) | Working | `gles2` (Panfrost) default with automatic `pixman` crash fallback, `90 Hz` (`wlr-randr`), `250%` scaling (`scale = 2.5`). |
 | Video Player (`mpv`) | Working | Dual-kernel `rmx-mpv` wrapper uses native Panfrost OpenGL Wayland (`--vo=gpu --gpu-context=wayland --gpu-api=opengl`) on mainline 7.3 without 4.14 `malisx2` Vulkan or `librmx_v4l2_ion.so`. |
 | Backlight | Working | `/sys/class/backlight/14013000.dsi.0` (`max_brightness = 4095`); `rmx-brightness-daemon` auto-discovers `/sys/class/backlight/*` on mainline. |
