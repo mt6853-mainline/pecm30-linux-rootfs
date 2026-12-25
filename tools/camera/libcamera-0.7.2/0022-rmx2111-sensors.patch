@@ -1,0 +1,392 @@
+diff --git a/include/linux/drm_fourcc.h b/include/linux/drm_fourcc.h
+index 6c555b5..ae6bf54 100644
+--- a/include/linux/drm_fourcc.h
++++ b/include/linux/drm_fourcc.h
+@@ -1860,6 +1860,8 @@ drm_fourcc_canonicalize_nvidia_format_mod(__u64 modifier)
+ #define DRM_FORMAT_FGBAYER10_RGGB fourcc_code('p', 'R', 'M', 'T')
+ #define DRM_FORMAT_FGBAYER10_BGGR fourcc_code('p', 'B', 'M', 'T')
+ #define DRM_FORMAT_FGBAYER10_MONO fourcc_code('m', 'B', 'M', 'T')
++#define DRM_FORMAT_FGBAYER10_GRBG fourcc_code('p', 'G', 'M', 'T')
++#define DRM_FORMAT_FGBAYER10_GBRG fourcc_code('p', 'g', 'M', 'T')
+ 
+ #define PISP_FORMAT_MOD_COMPRESS_MODE1 fourcc_mod_code(RPI, 1)
+ #define PISP_FORMAT_MOD_COMPRESS_MODE2 fourcc_mod_code(RPI, 2)
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 4fe0c50..ae2d9b2 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -736,6 +736,50 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov16a10", CameraSensorHelperOv16a10)
+ 
++class CameraSensorHelperHi846 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperHi846()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 64 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("hi846", CameraSensorHelperHi846)
++
++class CameraSensorHelperOv02b1b : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv02b1b()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 16 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("ov02b1b", CameraSensorHelperOv02b1b)
++
++class CameraSensorHelperS5k3p9sp : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3p9sp()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3p9sp", CameraSensorHelperS5k3p9sp)
++
++class CameraSensorHelperS5kgm1st : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5kgm1st()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kgm1st", CameraSensorHelperS5kgm1st)
++
+ class CameraSensorHelperOv2685 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/bayer_format.cpp b/src/libcamera/bayer_format.cpp
+index 8768f67..ef75e7d 100644
+--- a/src/libcamera/bayer_format.cpp
++++ b/src/libcamera/bayer_format.cpp
+@@ -120,6 +120,10 @@ const std::map<BayerFormat, Formats, BayerFormatComparator> bayerToFormat{
+ 		{ formats::SRGGB10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'R', 'M', 'T')) } },
+ 	{ { BayerFormat::BGGR, 10, BayerFormat::Packing::FGBayer10 },
+ 		{ formats::SBGGR10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'B', 'M', 'T')) } },
++	{ { BayerFormat::GRBG, 10, BayerFormat::Packing::FGBayer10 },
++		{ formats::SGRBG10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'G', 'M', 'T')) } },
++	{ { BayerFormat::GBRG, 10, BayerFormat::Packing::FGBayer10 },
++		{ formats::SGBRG10_FGBAYER10, V4L2PixelFormat(v4l2_fourcc('p', 'g', 'M', 'T')) } },
+ 	{ { BayerFormat::GBRG, 10, BayerFormat::Packing::CSI2 },
+ 		{ formats::SGBRG10_CSI2P, V4L2PixelFormat(V4L2_PIX_FMT_SGBRG10P) } },
+ 	{ { BayerFormat::GRBG, 10, BayerFormat::Packing::CSI2 },
+diff --git a/src/libcamera/formats.cpp b/src/libcamera/formats.cpp
+index e161897..b188fe1 100644
+--- a/src/libcamera/formats.cpp
++++ b/src/libcamera/formats.cpp
+@@ -718,6 +718,26 @@ const std::map<PixelFormat, PixelFormatInfo> pixelFormatInfo{
+ 		.pixelsPerGroup = 8,
+ 		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
+ 	} },
++	{ formats::SGRBG10_FGBAYER10, {
++		.name = "SGRBG10_FGBAYER10",
++		.format = formats::SGRBG10_FGBAYER10,
++		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('p', 'G', 'M', 'T')), },
++		.bitsPerPixel = 15,
++		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
++		.packed = true,
++		.pixelsPerGroup = 8,
++		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
++	} },
++	{ formats::SGBRG10_FGBAYER10, {
++		.name = "SGBRG10_FGBAYER10",
++		.format = formats::SGBRG10_FGBAYER10,
++		.v4l2Formats = { V4L2PixelFormat(v4l2_fourcc('p', 'g', 'M', 'T')), },
++		.bitsPerPixel = 15,
++		.colourEncoding = PixelFormatInfo::ColourEncodingRAW,
++		.packed = true,
++		.pixelsPerGroup = 8,
++		.planes = {{ { 15, 1 }, { 0, 0 }, { 0, 0 } }},
++	} },
+ 	{ formats::SBGGR12, {
+ 		.name = "SBGGR12",
+ 		.format = formats::SBGGR12,
+diff --git a/src/libcamera/formats.yaml b/src/libcamera/formats.yaml
+index 16aa57c..e628b81 100644
+--- a/src/libcamera/formats.yaml
++++ b/src/libcamera/formats.yaml
+@@ -161,6 +161,10 @@ formats:
+       fourcc: DRM_FORMAT_FGBAYER10_BGGR
+   - Y10_FGBAYER10:
+       fourcc: DRM_FORMAT_FGBAYER10_MONO
++  - SGRBG10_FGBAYER10:
++      fourcc: DRM_FORMAT_FGBAYER10_GRBG
++  - SGBRG10_FGBAYER10:
++      fourcc: DRM_FORMAT_FGBAYER10_GBRG
+ 
+   - SRGGB12_CSI2P:
+       fourcc: DRM_FORMAT_SRGGB12
+diff --git a/src/libcamera/pipeline/simple/mtk_isp5.h b/src/libcamera/pipeline/simple/mtk_isp5.h
+index 4212770..c00f50d 100644
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -31,6 +31,14 @@ public:
+ 			return 380;
+ 		if (model == "gc02m1b")
+ 			return 386;
++		if (model == "s5kgm1st")
++			return 1919;
++		if (model == "s5k3p9sp")
++			return 783;
++		if (model == "hi846")
++			return 758;
++		if (model == "ov02b1b")
++			return 368;
+ 		return 0;
+ 	}
+ 
+@@ -53,8 +61,16 @@ public:
+ 		size_ = input.size;
+ 		stride_ = input.stride;
+ 		raw_ = input.pixelFormat == formats::SRGGB10 || input.pixelFormat == formats::SBGGR10 ||
++		       input.pixelFormat == formats::SGRBG10 || input.pixelFormat == formats::SGBRG10 ||
+ 		       input.pixelFormat == formats::R10;
+-		rggb_ = input.pixelFormat == formats::SRGGB10_FGBAYER10 || input.pixelFormat == formats::SRGGB10;
++		greenFirst_ = input.pixelFormat == formats::SGRBG10_FGBAYER10 ||
++			      input.pixelFormat == formats::SGBRG10_FGBAYER10 ||
++			      input.pixelFormat == formats::SGRBG10 ||
++			      input.pixelFormat == formats::SGBRG10;
++		firstIsRed_ = input.pixelFormat == formats::SRGGB10_FGBAYER10 ||
++			      input.pixelFormat == formats::SGRBG10_FGBAYER10 ||
++			      input.pixelFormat == formats::SRGGB10 ||
++			      input.pixelFormat == formats::SGRBG10;
+ 		mono_ = input.pixelFormat == formats::Y10_FGBAYER10 || input.pixelFormat == formats::R10;
+ 	}
+ 
+@@ -178,9 +194,10 @@ private:
+ 			{ 2213, { 641, -129, 0, -27, 548, -9, -2, -65, 579 } },
+ 		};
+ 		const Anchor *profile;
+-		if (sensor_->model() == "ov16a10")
++		if (sensor_->model() == "ov16a10" || sensor_->model() == "s5kgm1st" ||
++		    sensor_->model() == "hi846")
+ 			profile = rear;
+-		else if (sensor_->model() == "imx355")
++		else if (sensor_->model() == "imx355" || sensor_->model() == "s5k3p9sp")
+ 			profile = front;
+ 		else if (sensor_->model() == "gc02k0")
+ 			profile = auxiliary;
+@@ -248,6 +265,14 @@ private:
+ 			profile = { 0x1028, 1936, 1049 };
+ 		else if (sensor_->model() == "gc02k0")
+ 			profile = { 0x1038, 2108, 1070 };
++		else if (sensor_->model() == "s5kgm1st")
++			profile = { 0x1900, 920, 261 };
++		else if (sensor_->model() == "s5k3p9sp")
++			profile = { 0x1900, 1621, 500 };
++		else if (sensor_->model() == "hi846")
++			profile = { 0x2040, 1621, 500 };
++		else if (sensor_->model() == "ov02b1b")
++			profile = { 0x1028, 1936, 1049 };
+ 		else
+ 			return;
+ 
+@@ -423,20 +448,34 @@ private:
+ 				uint32_t even, odd;
+ 				std::memcpy(&even, pair, sizeof(even));
+ 				std::memcpy(&odd, pair + stride_, sizeof(odd));
+-				unsigned int first = even & 1023;
+-				unsigned int second = (odd >> 10) & 1023;
+-				unsigned int green = (((even >> 10) & 1023) + ((even >> 20) & 1023) +
+-						      (odd & 1023) + ((odd >> 20) & 1023)) / 4;
+-
+-				if (raw_) {
++				unsigned int first, second, green;
++				if (!raw_) {
++					if (greenFirst_) {
++						first = (even >> 10) & 1023;
++						second = odd & 1023;
++						green = ((even & 1023) + ((even >> 20) & 1023) +
++							 ((odd >> 10) & 1023) + ((odd >> 20) & 1023)) / 4;
++					} else {
++						first = even & 1023;
++						second = (odd >> 10) & 1023;
++						green = (((even >> 10) & 1023) + ((even >> 20) & 1023) +
++							 (odd & 1023) + ((odd >> 20) & 1023)) / 4;
++					}
++				} else {
+ 					double scale = rawGains_.scale(col, row, size_) / 480.0;
+ 					auto level = [scale](unsigned int sample, double gain, double black) {
+ 						double corrected = ((sample & 1023) - black) * scale * gain;
+ 						return static_cast<unsigned int>(std::clamp(corrected, 0.0, 1023.0));
+ 					};
+-					first = level(even, (rggb_ ? red_ : blue_) * rbScale, rbBlack);
+-					second = level(odd >> 16, (rggb_ ? blue_ : red_) * rbScale, rbBlack);
+-					green = (level(even >> 16, 512, 64) + level(odd, 512, 64)) / 2;
++					if (greenFirst_) {
++						first = level(even >> 16, (firstIsRed_ ? red_ : blue_) * rbScale, rbBlack);
++						second = level(odd, (firstIsRed_ ? blue_ : red_) * rbScale, rbBlack);
++						green = (level(even, 512, 64) + level(odd >> 16, 512, 64)) / 2;
++					} else {
++						first = level(even, (firstIsRed_ ? red_ : blue_) * rbScale, rbBlack);
++						second = level(odd >> 16, (firstIsRed_ ? blue_ : red_) * rbScale, rbBlack);
++						green = (level(even >> 16, 512, 64) + level(odd, 512, 64)) / 2;
++					}
+ 				}
+ 				stats.histogram[green >> 4]++;
+ 				stats.count++;
+@@ -448,8 +487,8 @@ private:
+ 				unsigned int weight = std::min(green, 256U);
+ 				stats.neutral++;
+ 				stats.weight += weight;
+-				stats.red.add(rggb_ ? first : second, green, weight);
+-				stats.blue.add(rggb_ ? second : first, green, weight);
++				stats.red.add(firstIsRed_ ? first : second, green, weight);
++				stats.blue.add(firstIsRed_ ? second : first, green, weight);
+ 			}
+ 		}
+ 		return stats.count != 0;
+@@ -485,7 +524,8 @@ private:
+ 		int maxGain = limits.at(ids[1]).max().get<int32_t>();
+ 		int minLines = limits.at(ids[0]).min().get<int32_t>();
+ 		int maxLines = limits.at(ids[0]).max().get<int32_t>();
+-		if (sensor_->model() == "gc02k0" || sensor_->model() == "gc02m1b")
++		if (sensor_->model() == "gc02k0" || sensor_->model() == "gc02m1b" ||
++		    sensor_->model() == "ov02b1b")
+ 			maxLines = std::min(maxLines, 1200);
+ 		if ((!sony && unity <= 0) || (sony && gain >= 1024) ||
+ 		    minLines < 1 || maxLines < minLines)
+@@ -526,7 +566,8 @@ private:
+ 		double blue = stats.blue.median(stats.weight);
+ 		bool fast = !raw_ && sequence >= 15 && stats.neutral * 3 >= stats.count &&
+ 			    std::min(red, blue) < 0.94 && std::max(red, blue) > 1.06;
+-		bool refine = !raw_ && !rggb_ && sequence >= 15 && stats.neutral * 3 >= stats.count;
++		bool refine = !raw_ && !(sensor_->model() == "imx355" || sensor_->model() == "s5k3p9sp") &&
++			      sequence >= 15 && stats.neutral * 3 >= stats.count;
+ 		ControlList update(video_->controls());
+ 		for (unsigned int index = 0; index < balanceDirection_.size(); ++index) {
+ 			uint32_t id = ids[index];
+@@ -596,7 +637,8 @@ private:
+ 	int period_;
+ 	Size size_;
+ 	unsigned int stride_ = 0;
+-	bool rggb_ = false;
++	bool greenFirst_ = false;
++	bool firstIsRed_ = false;
+ 	bool raw_ = false;
+ 	RawGains rawGains_;
+ 	unsigned int red_ = 512;
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 39455d3..f95db94 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -658,10 +658,10 @@ int SimpleCameraData::init()
+ 			imgo_ = pipe->video(imgo);
+ 		ControlInfoMap::Map autoControls;
+ 		autoControls[&controls::AeEnable] = ControlInfo(false, true, true);
+-		if (sensor_->model() != "gc02m1b")
++		if (sensor_->model() != "gc02m1b" && sensor_->model() != "ov02b1b")
+ 			autoControls[&controls::AwbEnable] = ControlInfo(false, true, true);
+-		if (sensor_->model() == "ov16a10" && sensor_->focusLens() &&
+-		    sensor_->focusLens()->model() == "dw9719") {
++		if ((sensor_->model() == "ov16a10" || sensor_->model() == "s5kgm1st") &&
++		    sensor_->focusLens() && sensor_->focusLens()->model() == "dw9719") {
+ 			MediaEntity *afo = entities_.back().entity->device()->getEntityByName("mtk-isp5-afo");
+ 			if (afo)
+ 				autofocus_.emplace(sensor_->focusLens(), afo, autoControls,
+@@ -689,6 +689,10 @@ int SimpleCameraData::init()
+ 			preview = Size(1632, 1224);
+ 		else if (meter_ && sensor_->model() == "ov16a10")
+ 			preview = Size(2304, 1728);
++		else if (meter_ && sensor_->model() == "s5kgm1st")
++			preview = Size(2000, 1500);
++		else if (meter_ && sensor_->model() == "s5k3p9sp")
++			preview = Size(2320, 1744);
+ 		if (std::find(sizes.begin(), sizes.end(), preview) == sizes.end())
+ 			preview = {};
+ 
+@@ -701,7 +705,8 @@ int SimpleCameraData::init()
+ 			    size != Size(3264, 1840) && size != Size(3264, 2448))
+ 				continue;
+ 			if (preview.isNull() &&
+-			    (!meter_ || (size != Size(4608, 3456) && size != Size(3264, 2448))))
++			    (!meter_ || sensor_->model() == "hi846" ||
++			     (size != Size(4608, 3456) && size != Size(3264, 2448))))
+ 				tryPipeline(code, size, video_);
+ 			if (imgo_)
+ 				tryPipeline(code, size, imgo_);
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index c135228..ace7e64 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -354,6 +354,26 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 			.testPatternModes = {},
+ 			.sensorDelays = { },
+ 		} },
++		{ "hi846", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
++		{ "ov02b1b", {
++			.unitCellSize = { 1750, 1750 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
++		{ "s5k3p9sp", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
++		{ "s5kgm1st", {
++			.unitCellSize = { 800, 800 },
++			.testPatternModes = {},
++			.sensorDelays = { },
++		} },
+ 		{ "ov2685", {
+ 			.unitCellSize = { 1750, 1750 },
+ 			.testPatternModes = {
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index da53c8f..bfae134 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -215,12 +215,14 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 		break;
+ 	case libcamera::formats::SGBRG8:
+ 	case libcamera::formats::SGBRG10_CSI2P:
++	case libcamera::formats::SGBRG10_FGBAYER10:
+ 	case libcamera::formats::SGBRG12_CSI2P:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGRBG8:
+ 	case libcamera::formats::SGRBG10_CSI2P:
++	case libcamera::formats::SGRBG10_FGBAYER10:
+ 	case libcamera::formats::SGRBG12_CSI2P:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 0.0;
+@@ -284,6 +286,8 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 		}
+ 		break;
+ 	case libcamera::formats::SBGGR10_FGBAYER10:
++	case libcamera::formats::SGBRG10_FGBAYER10:
++	case libcamera::formats::SGRBG10_FGBAYER10:
+ 	case libcamera::formats::SRGGB10_FGBAYER10:
+ 		fragmentShaderData = bayer_fgbayer10_frag;
+ 		vertexShaderData = identity_vert;
+diff --git a/src/libcamera/v4l2_pixelformat.cpp b/src/libcamera/v4l2_pixelformat.cpp
+index cfe3900..f38b24b 100644
+--- a/src/libcamera/v4l2_pixelformat.cpp
++++ b/src/libcamera/v4l2_pixelformat.cpp
+@@ -175,6 +175,10 @@ const std::map<V4L2PixelFormat, V4L2PixelFormat::Info> vpf2pf{
+ 		{ formats::SBGGR10_FGBAYER10, "10-bit Bayer BGBG/GRGR FG_BAYER10 packed" } },
+ 	{ V4L2PixelFormat(v4l2_fourcc('m', 'B', 'M', 'T')),
+ 		{ formats::Y10_FGBAYER10, "10-bit monochrome FG_BAYER10 packed" } },
++	{ V4L2PixelFormat(v4l2_fourcc('p', 'G', 'M', 'T')),
++		{ formats::SGRBG10_FGBAYER10, "10-bit Bayer GRGR/BGBG FG_BAYER10 packed" } },
++	{ V4L2PixelFormat(v4l2_fourcc('p', 'g', 'M', 'T')),
++		{ formats::SGBRG10_FGBAYER10, "10-bit Bayer GBGB/RGRG FG_BAYER10 packed" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SBGGR12),
+ 		{ formats::SBGGR12, "12-bit Bayer BGBG/GRGR" } },
+ 	{ V4L2PixelFormat(V4L2_PIX_FMT_SGBRG12),

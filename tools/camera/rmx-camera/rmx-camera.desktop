@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Name[zh_CN]=相机
+Comment=Take photos with realme V5 cameras via libcamera
+Comment[zh_CN]=使用 libcamera 拍照（realme V5 五摄）
+Exec=/usr/local/bin/rmx-camera
+Icon=camera-photo-symbolic
+Terminal=false
+Categories=AudioVideo;Photography;GTK;
+X-Purism-FormFactor=Workstation;Mobile;
