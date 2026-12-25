@@ -1,0 +1,64 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -821,4 +821,13 @@
+ 				continue;
+ 			captureSizes = { actual.size };
++			if (capture == video_ && sensor_->model() == "ov16a10" &&
++			    size == Size(2304, 1728)) {
++				const Size videoInput{ 1920, 1440 };
++				actual.size = videoInput;
++				if (capture->tryFormat(&actual) == 0 &&
++				    actual.fourcc == videoFormat.first && actual.size == videoInput &&
++				    converter_->sizes(videoInput).max == Size(1920, 1080))
++					captureSizes.push_back(videoInput);
++			}
+ 		}
+ 
+@@ -1610,4 +1619,14 @@
+ 		cfg.pixelFormat = selected->first;
+ 		cfg.size = range.max;
++		if (role == StreamRole::VideoRecording && data->imgo_) {
++			const Size fullHd{ 1920, 1080 };
++			auto nv12 = formats.find(libcamera::formats::NV12);
++			if (nv12 != formats.end() &&
++			    std::any_of(nv12->second.begin(), nv12->second.end(),
++					[&](const SizeRange &size) { return size.contains(fullHd); })) {
++				cfg.pixelFormat = nv12->first;
++				cfg.size = fullHd;
++			}
++		}
+ 
+ 		/*
+@@ -1749,5 +1768,5 @@
+ 	if (data->converter_) {
+ 		if (data->meter_)
+-			data->meter_->configure(inputCfg);
++			data->meter_->configure(inputCfg, outputCfgs.front().get().size);
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+--- a/src/libcamera/pipeline/simple/mtk_isp5.h
++++ b/src/libcamera/pipeline/simple/mtk_isp5.h
+@@ -49,7 +49,9 @@
+ 	}
+ 
+-	void configure(const StreamConfiguration &input)
++	void configure(const StreamConfiguration &input, const Size &output)
+ 	{
+ 		size_ = input.size;
++		cropTop_ = output.width == size_.width && output.height < size_.height
++				   ? ((size_.height - output.height) / 2) & ~1U : 0;
+ 		stride_ = input.stride;
+ 		raw_ = input.pixelFormat == formats::SRGGB10 || input.pixelFormat == formats::SBGGR10 ||
+@@ -418,5 +420,5 @@
+ 		const double rbBlack = rawGains_.rbBlackQ2 / 4.0;
+ 		const double rbScale = 960.0 / (1024.0 - rbBlack);
+-		for (unsigned int row = 12; row + 1 < size_.height; row += 24) {
++		for (unsigned int row = cropTop_ + 12; row + 1 < size_.height - cropTop_; row += 24) {
+ 			for (unsigned int col = 16; col + 8 <= size_.width; col += 32) {
+ 				const uint8_t *pair = base + row * stride_ + (raw_ ? col * 2 : col / 8 * 15);
+@@ -596,4 +598,5 @@
+ 	int period_;
+ 	Size size_;
++	unsigned int cropTop_ = 0;
+ 	unsigned int stride_ = 0;
+ 	bool rggb_ = false;
