@@ -1,0 +1,98 @@
+#!/bin/sh
+# rmx-mpv - RMX2111 (MT6853) hardware-accelerated mpv wrapper.
+#
+# Dual-kernel aware:
+#   - Mainline Linux (Panfrost Mali-G57 + /dev/vcu): uses native Mesa OpenGL/GLES
+#     over Wayland and native V4L2 M2M decode (h264_v4l2m2m, hevc_v4l2m2m) with
+#     zero LD_PRELOAD shims for apps (no librmx_v4l2_ion.so / malisx2_icd.json).
+#   - Linux 4.14: keeps MT6853 V4L2 M2M decode (librmx_v4l2_ion.so) and
+#     malisx2 Vulkan (--vo=gpu --gpu-api=vulkan --gpu-context=waylandvk).
+#
+# Optional environment overrides:
+#   RMX_MPV_VO=opengl|vulkan|zink|wlshm   Force video output backend
+#   RMX_MPV_SW=1                          Disable V4L2 M2M hardware decoding
+#
+# Any flags passed on the command line override the defaults below.
+
+set -e
+
+SHIM="/usr/local/lib/librmx_v4l2_ion.so"
+MALI_ICD="/usr/local/share/vulkan/icd.d/malisx2_icd.json"
+CACHE_DIR="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/mpv-shaders"
+
+IS_PANFROST=0
+if [ -e /sys/class/drm/renderD128/device/driver ] && \
+   [ "$(basename "$(readlink -f /sys/class/drm/renderD128/device/driver)")" = "panfrost" ]; then
+    IS_PANFROST=1
+fi
+
+# Preload V4L2 ION bridge only on 4.14 (not mainline Panfrost)
+if [ "$IS_PANFROST" -eq 0 ] && [ "${RMX_MPV_SW:-0}" != "1" ] && [ -r "$SHIM" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *":$SHIM:"*) ;;
+        *) export LD_PRELOAD="${SHIM}${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
+# Ensure Mali Vulkan ICD is visible only on 4.14 (not mainline Panfrost)
+if [ "$IS_PANFROST" -eq 0 ] && [ -r "$MALI_ICD" ]; then
+    : "${VK_ICD_FILENAMES:=$MALI_ICD}"
+    : "${VK_DRIVER_FILES:=$MALI_ICD}"
+    export VK_ICD_FILENAMES VK_DRIVER_FILES
+fi
+
+mkdir -p "$CACHE_DIR" 2>/dev/null || true
+
+set -- "$@"
+# Build default arguments prefix (user arguments come last so they win)
+VO_MODE="${RMX_MPV_VO:-auto}"
+if [ "$VO_MODE" = "auto" ]; then
+    if [ "$IS_PANFROST" -eq 1 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        VO_MODE="opengl"
+    elif [ -n "${WAYLAND_DISPLAY:-}" ] && [ -r "$MALI_ICD" ]; then
+        VO_MODE="vulkan"
+    elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        VO_MODE="wlshm"
+    fi
+fi
+
+# Trailing comma in --vd allows automatic fallback to FFmpeg SW decoders (AV1/etc.)
+if [ "${RMX_MPV_SW:-0}" = "1" ]; then
+    VD_OPT=""
+elif [ "$IS_PANFROST" -eq 1 ] && [ -e /dev/vcu ]; then
+    VD_OPT="--vd=h264_v4l2m2m,hevc_v4l2m2m,"
+elif [ "$IS_PANFROST" -eq 0 ] && [ -r "$SHIM" ]; then
+    VD_OPT="--vd=h264_v4l2m2m,hevc_v4l2m2m,"
+else
+    VD_OPT=""
+fi
+
+case "$VO_MODE" in
+    vulkan)
+        exec /usr/bin/mpv \
+            ${VD_OPT:+"$VD_OPT"} \
+            --vo=gpu --gpu-context=waylandvk --gpu-api=vulkan \
+            --scale=bilinear --dither-depth=no --fbo-format=rgba8 \
+            --gpu-shader-cache-dir="$CACHE_DIR" \
+            "$@"
+        ;;
+    opengl|zink)
+        exec /usr/bin/mpv \
+            ${VD_OPT:+"$VD_OPT"} \
+            --vo=gpu --gpu-context=wayland --gpu-api=opengl \
+            --scale=bilinear --dither-depth=no --fbo-format=rgba8 \
+            --gpu-shader-cache-dir="$CACHE_DIR" \
+            "$@"
+        ;;
+    wlshm)
+        exec /usr/bin/mpv \
+            ${VD_OPT:+"$VD_OPT"} \
+            --vo=wlshm \
+            "$@"
+        ;;
+    *)
+        exec /usr/bin/mpv \
+            ${VD_OPT:+"$VD_OPT"} \
+            "$@"
+        ;;
+esac
