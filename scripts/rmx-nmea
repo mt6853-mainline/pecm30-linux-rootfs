@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Simple NMEA 0183 reader (CLI + touch-friendly GTK3 GUI) for RMX2111.
+
+Reads checksum-verified NMEA sentences from:
+  - GeoClue UNIX stream socket : /run/rmx-gnss/nmea.sock (default, non-root)
+  - gpsd TCP interface         : 127.0.0.1:2947
+  - GNSS PTY device            : /dev/rmx-gnss
+  - Any file path or stdin (-)
+
+Examples:
+  rmx-nmea --auto-start                 Read live NMEA & auto-start/stop GNSS
+  rmx-nmea --auto-start --std-only      Hide vendor $PMTK* sentences
+  rmx-nmea --auto-start --parsed        1 Hz parsed fix/satellite summary only
+  rmx-nmea --raw --filter GGA,RMC,GSV   Raw filtered sentences only
+  rmx-nmea --source /path/to/log.nmea   Replay/parse an NMEA capture file
+  rmx-nmea --gui                        Launch touch-friendly Phosh viewer
+"""
+import argparse
+import collections
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+NMEA_SOCK = Path("/run/rmx-gnss/nmea.sock")
+PTY_PATH = Path("/dev/rmx-gnss")
+GPSD_HOST = "127.0.0.1"
+GPSD_PORT = 2947
+RMX_GNSS_BIN = "/usr/local/bin/rmx-gnss"
+
+CONSTELLATION_NAMES = {
+    "GP": "GPS",
+    "BD": "北斗",
+    "GB": "北斗",
+    "GL": "GLONASS",
+    "GA": "Galileo",
+    "GQ": "QZSS",
+    "GN": "GNSS",
+}
+
+FIX_MODE_NAMES = {
+    1: "未定位",
+    2: "2D",
+    3: "3D",
+}
+
+
+def verify_checksum(sentence: str) -> bool:
+    if not sentence.startswith("$") or "*" not in sentence:
+        return False
+    body, csum = sentence[1:].rsplit("*", 1)
+    if len(csum) < 2:
+        return False
+    calc = 0
+    for ch in body.encode("ascii", "ignore"):
+        calc ^= ch
+    try:
+        return calc == int(csum[:2], 16)
+    except ValueError:
+        return False
+
+
+def dm_to_deg(raw: str, hemi: str):
+    if not raw or not hemi:
+        return None
+    try:
+        deg_len = 2 if hemi in ("N", "S") else 3
+        deg = int(raw[:deg_len])
+        minutes = float(raw[deg_len:])
+        val = deg + minutes / 60.0
+        if hemi in ("S", "W"):
+            val = -val
+        return val
+    except ValueError:
+        return None
+
+
+def fmt_utc(t_raw: str, d_raw: str) -> str:
+    t = ""
+    if t_raw and len(t_raw) >= 6:
+        t = f"{t_raw[0:2]}:{t_raw[2:4]}:{t_raw[4:6]}"
+    d = ""
+    if d_raw and len(d_raw) == 6:
+        d = f"20{d_raw[4:6]}-{d_raw[2:4]}-{d_raw[0:2]}"
+    if d and t:
+        return f"{d} {t} UTC"
+    return t or d or "--"
+
+
+class NmeaState:
+    def __init__(self):
+        self.count = 0
+        self.bad_csum = 0
+        self.utc_time = ""
+        self.utc_date = ""
+        self.fix_quality = 0
+        self.fix_mode = 1
+        self.rmc_status = "V"
+        self.lat = None
+        self.lon = None
+        self.alt_m = None
+        self.speed_kmh = None
+        self.course_deg = None
+        self.sats_used = 0
+        self.pdop = None
+        self.hdop = None
+        self.vdop = None
+        self.sats_in_view = {}
+        self.gsv_wip = {}
+        self.sats = {}  # constellation -> {prn: snr}
+        self.agc = None
+        self.last_update = 0.0
+
+    def feed(self, sentence: str) -> str:
+        """Parse one NMEA sentence. Returns sentence type tag (e.g. 'GGA')."""
+        body = sentence[1:].split("*", 1)[0]
+        parts = body.split(",")
+        if not parts or not parts[0]:
+            return ""
+        full_tag = parts[0]
+        self.count += 1
+        self.last_update = time.monotonic()
+
+        if full_tag.startswith("PMTKAGC") and len(parts) >= 6:
+            try:
+                vals = [int(p) for p in parts[2:6] if p.isdigit()]
+                if vals:
+                    self.agc = vals
+            except ValueError:
+                pass
+            return "PMTKAGC"
+
+        if full_tag.startswith("PMTK"):
+            return full_tag
+
+        talker = full_tag[:2] if len(full_tag) >= 5 else ""
+        msg = full_tag[2:] if len(full_tag) >= 5 else full_tag
+
+        if msg == "GGA" and len(parts) >= 10:
+            self.utc_time = parts[1]
+            self.fix_quality = int(parts[6]) if parts[6].isdigit() else 0
+            self.sats_used = int(parts[7]) if parts[7].isdigit() else 0
+            if parts[8]:
+                try:
+                    self.hdop = float(parts[8])
+                except ValueError:
+                    pass
+            if self.fix_quality > 0:
+                lat = dm_to_deg(parts[2], parts[3])
+                lon = dm_to_deg(parts[4], parts[5])
+                if lat is not None and lon is not None:
+                    self.lat = lat
+                    self.lon = lon
+                try:
+                    self.alt_m = float(parts[9]) if parts[9] else None
+                except ValueError:
+                    pass
+            return "GGA"
+
+        if msg == "RMC" and len(parts) >= 10:
+            self.utc_time = parts[1] or self.utc_time
+            self.rmc_status = parts[2] or "V"
+            self.utc_date = parts[9] or self.utc_date
+            if self.rmc_status == "A":
+                lat = dm_to_deg(parts[3], parts[4])
+                lon = dm_to_deg(parts[5], parts[6])
+                if lat is not None and lon is not None:
+                    self.lat = lat
+                    self.lon = lon
+            if parts[7]:
+                try:
+                    self.speed_kmh = float(parts[7]) * 1.852
+                except ValueError:
+                    pass
+            if parts[8]:
+                try:
+                    self.course_deg = float(parts[8])
+                except ValueError:
+                    pass
+            return "RMC"
+
+        if msg == "GSA" and len(parts) >= 18:
+            if parts[2].isdigit():
+                self.fix_mode = int(parts[2])
+            for idx, attr in ((15, "pdop"), (16, "hdop"), (17, "vdop")):
+                if parts[idx]:
+                    try:
+                        setattr(self, attr, float(parts[idx]))
+                    except ValueError:
+                        pass
+            return "GSA"
+
+        if msg == "GSV" and len(parts) >= 4:
+            const = "BD" if talker == "GB" else talker
+            if parts[3].isdigit():
+                self.sats_in_view[const] = int(parts[3])
+            msg_num = int(parts[2]) if parts[2].isdigit() else 1
+            msg_tot = int(parts[1]) if parts[1].isdigit() else 1
+            if msg_num == 1:
+                self.gsv_wip[const] = {}
+            bucket = self.gsv_wip.setdefault(const, {})
+            for i in range(4, len(parts) - 3, 4):
+                prn = parts[i]
+                snr_s = parts[i + 3]
+                if prn.isdigit():
+                    bucket[int(prn)] = int(snr_s) if snr_s.isdigit() else 0
+            if msg_num >= msg_tot:
+                self.sats[const] = bucket
+            return "GSV"
+
+        return msg
+
+    def total_sats_in_view(self) -> int:
+        return sum(self.sats_in_view.values())
+
+    def format_summary(self) -> str:
+        mode = FIX_MODE_NAMES.get(self.fix_mode, "?")
+        if self.fix_quality > 0 and self.lat is not None and self.lon is not None:
+            pos = f"{self.lat:.6f}, {self.lon:.6f}"
+        else:
+            pos = "--"
+        alt = f"{self.alt_m:.1f}m" if self.alt_m is not None else "--"
+        spd = f"{self.speed_kmh:.1f}km/h" if self.speed_kmh is not None else "--"
+        hdop = f"{self.hdop:.2f}" if self.hdop is not None else "--"
+        sats_str = " ".join(
+            f"{CONSTELLATION_NAMES.get(k, k)}:{v}"
+            for k, v in sorted(self.sats_in_view.items())
+        ) or "0"
+        agc_str = "/".join(str(x) for x in self.agc) if self.agc else "--"
+        return (
+            f"[{fmt_utc(self.utc_time, self.utc_date)}] "
+            f"状态:{mode}(Q={self.fix_quality}) 位置:{pos} 海拔:{alt} 速度:{spd} "
+            f"HDOP:{hdop} 用星:{self.sats_used} 可见:[{sats_str}] AGC:{agc_str} "
+            f"计数:{self.count}"
+        )
+
+
+def gnss_is_running() -> bool:
+    return NMEA_SOCK.exists() or PTY_PATH.exists()
+
+
+def run_gnss_ctl(action: str) -> tuple[bool, str]:
+    cmd = [RMX_GNSS_BIN, action]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n"] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        out = (r.stdout + r.stderr).strip()
+        return r.returncode == 0, out
+    except Exception as exc:
+        return False, str(exc)
+
+
+class NmeaReader:
+    """Line-oriented NMEA stream reader supporting socket, gpsd, pty, file, stdin."""
+
+    def __init__(self, source: str = "auto"):
+        self.source = source
+        self.sock = None
+        self.fh = None
+        self.buf = b""
+        self.label = ""
+
+    def open(self, timeout: float = 4.0) -> None:
+        if self.source == "-":
+            self.fh = sys.stdin.buffer
+            self.label = "stdin"
+            return
+
+        candidates = []
+        if self.source == "auto":
+            candidates = ["socket", "gpsd", "pty"]
+        elif self.source in ("socket", "gpsd", "pty"):
+            candidates = [self.source]
+        else:
+            p = Path(self.source)
+            self.fh = open(p, "rb", buffering=0)
+            self.label = str(p)
+            return
+
+        last_err = None
+        for kind in candidates:
+            try:
+                if kind == "socket":
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(timeout)
+                    s.connect(str(NMEA_SOCK))
+                    self.sock = s
+                    self.label = str(NMEA_SOCK)
+                    return
+                if kind == "gpsd":
+                    s = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=timeout)
+                    s.settimeout(timeout)
+                    s.sendall(b'?WATCH={"enable":true,"nmea":true,"json":false};\n')
+                    self.sock = s
+                    self.label = f"gpsd://{GPSD_HOST}:{GPSD_PORT}"
+                    return
+                if kind == "pty":
+                    self.fh = open(PTY_PATH, "rb", buffering=0)
+                    self.label = str(PTY_PATH)
+                    return
+            except OSError as exc:
+                last_err = exc
+        raise ConnectionError(f"无法打开 NMEA 数据源 ({', '.join(candidates)}): {last_err}")
+
+    def readline(self):
+        """Yields one decoded line, or None on EOF. Raises socket.timeout if idle."""
+        while True:
+            if b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                return line.decode("ascii", "ignore").strip()
+            if self.sock is not None:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    return None
+                self.buf += chunk
+            elif self.fh is not None:
+                line = self.fh.readline()
+                if not line:
+                    return None
+                return line.decode("ascii", "ignore").strip()
+            else:
+                return None
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        if self.fh is not None and self.fh is not sys.stdin.buffer:
+            try:
+                self.fh.close()
+            except OSError:
+                pass
+            self.fh = None
+
+
+def match_filter(sentence: str, std_only: bool, allowed: set | None) -> bool:
+    if not sentence.startswith("$"):
+        return False
+    tag = sentence[1:].split(",", 1)[0].split("*", 1)[0]
+    if std_only and tag.startswith("PMTK"):
+        return False
+    if allowed:
+        msg = tag[2:] if len(tag) >= 5 and not tag.startswith("PMTK") else tag
+        return tag in allowed or msg in allowed
+    return True
+
+
+def run_cli(args) -> int:
+    started_by_us = False
+    if args.auto_start and args.source in ("auto", "socket", "gpsd", "pty") and not gnss_is_running():
+        ok, out = run_gnss_ctl("start")
+        if not ok:
+            print(f"ERROR: 启动 rmx-gnss 失败: {out}", file=sys.stderr)
+            return 1
+        started_by_us = True
+        print(f"[rmx-nmea] 已自动启动 rmx-gnss，等待数据...", file=sys.stderr)
+        for _ in range(25):
+            if NMEA_SOCK.exists():
+                break
+            time.sleep(0.2)
+
+    reader = NmeaReader(args.source)
+    log_fh = open(args.log, "a", encoding="ascii") if args.log else None
+    allowed = {x.strip().upper() for x in args.filter.split(",") if x.strip()} if args.filter else None
+    state = NmeaState()
+    shown = 0
+    t_end = (time.monotonic() + args.duration) if args.duration > 0 else 0.0
+    last_summary = 0.0
+
+    try:
+        reader.open(timeout=4.0)
+        print(f"[rmx-nmea] 已连接: {reader.label}", file=sys.stderr)
+        while True:
+            if t_end and time.monotonic() >= t_end:
+                break
+            if args.count > 0 and shown >= args.count:
+                break
+            try:
+                line = reader.readline()
+            except socket.timeout:
+                continue
+            if line is None:
+                break
+            if not line.startswith("$"):
+                continue
+            if not args.no_checksum and not verify_checksum(line):
+                state.bad_csum += 1
+                continue
+            msg = state.feed(line)
+            if log_fh:
+                log_fh.write(line + "\n")
+                log_fh.flush()
+
+            if args.parsed:
+                now = time.monotonic()
+                if msg == "GGA" or (now - last_summary >= 1.0):
+                    print(state.format_summary(), flush=True)
+                    last_summary = now
+                    shown += 1
+            elif args.raw:
+                if match_filter(line, args.std_only, allowed):
+                    print(line, flush=True)
+                    shown += 1
+            else:
+                if match_filter(line, args.std_only, allowed):
+                    print(line, flush=True)
+                    shown += 1
+                if msg == "GGA":
+                    print(f"--- {state.format_summary()}", flush=True)
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    except ConnectionError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        reader.close()
+        if log_fh:
+            log_fh.close()
+        if started_by_us:
+            ok, out = run_gnss_ctl("stop")
+            msg = "已自动停止 rmx-gnss" if ok else f"停止 rmx-gnss 失败: {out}"
+            print(f"[rmx-nmea] {msg}", file=sys.stderr)
+        try:
+            sys.stdout.flush()
+        except OSError:
+            pass
+    return 0
+
+
+def run_gui(args) -> int:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk, Pango
+
+    class NmeaWindow(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="NMEA 定位查看")
+            self.set_default_size(360, 620)
+            self.set_border_width(10)
+
+            self.state = NmeaState()
+            self.reader = None
+            self.thread = None
+            self.stop_evt = threading.Event()
+            self.started_by_us = False
+            self.paused = False
+            self.std_only = True
+            self.lines = collections.deque(maxlen=120)
+
+            header = Gtk.HeaderBar()
+            header.set_show_close_button(True)
+            header.set_title("NMEA 定位查看")
+            header.set_subtitle("RMX2111 GNSS")
+            self.set_titlebar(header)
+
+            self.toggle_btn = Gtk.Button(label="启动定位")
+            self.toggle_btn.get_style_context().add_class("suggested-action")
+            self.toggle_btn.connect("clicked", self.on_toggle)
+            header.pack_start(self.toggle_btn)
+
+            vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.add(vbox)
+
+            # Summary grid
+            grid = Gtk.Grid(column_spacing=10, row_spacing=4)
+            self.lbl_status = self._add_row(grid, 0, "定位状态", "未启动")
+            self.lbl_pos = self._add_row(grid, 1, "经纬度", "--")
+            self.lbl_alt_spd = self._add_row(grid, 2, "海拔 / 速度", "--")
+            self.lbl_time = self._add_row(grid, 3, "UTC 时间", "--")
+            self.lbl_sats = self._add_row(grid, 4, "卫星 / 星座", "--")
+            self.lbl_meta = self._add_row(grid, 5, "报文 / AGC", "--")
+            vbox.pack_start(grid, False, False, 0)
+
+            # Toolbar
+            tbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.chk_std = Gtk.CheckButton(label="仅标准 NMEA")
+            self.chk_std.set_active(True)
+            self.chk_std.connect("toggled", self.on_std_toggled)
+            tbar.pack_start(self.chk_std, True, True, 0)
+
+            self.btn_pause = Gtk.ToggleButton(label="暂停")
+            self.btn_pause.connect("toggled", self.on_pause_toggled)
+            tbar.pack_start(self.btn_pause, False, False, 0)
+
+            btn_clear = Gtk.Button(label="清空")
+            btn_clear.connect("clicked", self.on_clear)
+            tbar.pack_start(btn_clear, False, False, 0)
+            vbox.pack_start(tbar, False, False, 0)
+
+            # Raw NMEA log view
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            self.textview = Gtk.TextView()
+            self.textview.set_editable(False)
+            self.textview.set_cursor_visible(False)
+            self.textview.set_monospace(True)
+            self.textview.modify_font(Pango.FontDescription("Monospace 9"))
+            self.textbuf = self.textview.get_buffer()
+            scroll.add(self.textview)
+            vbox.pack_start(scroll, True, True, 0)
+
+            self.connect("delete-event", self.on_close)
+
+            if gnss_is_running():
+                self.start_reader()
+
+        def _add_row(self, grid, row, key, val):
+            k = Gtk.Label(label=key)
+            k.set_xalign(0.0)
+            k.get_style_context().add_class("dim-label")
+            v = Gtk.Label(label=val)
+            v.set_xalign(0.0)
+            v.set_line_wrap(True)
+            v.set_hexpand(True)
+            v.set_selectable(True)
+            grid.attach(k, 0, row, 1, 1)
+            grid.attach(v, 1, row, 1, 1)
+            return v
+
+        def on_std_toggled(self, btn):
+            self.std_only = btn.get_active()
+
+        def on_pause_toggled(self, btn):
+            self.paused = btn.get_active()
+
+        def on_clear(self, _btn):
+            self.lines.clear()
+            self.textbuf.set_text("")
+
+        def on_toggle(self, _btn):
+            if self.thread and self.thread.is_alive():
+                self.stop_reader()
+                if self.started_by_us or gnss_is_running():
+                    run_gnss_ctl("stop")
+                    self.started_by_us = False
+                self._set_stopped_ui("已停止（GPS 已下电）")
+            else:
+                if not gnss_is_running():
+                    self.lbl_status.set_text("正在启动 rmx-gnss...")
+                    self.toggle_btn.set_sensitive(False)
+                    threading.Thread(target=self._start_bg, daemon=True).start()
+                else:
+                    self.start_reader()
+
+        def _start_bg(self):
+            ok, out = run_gnss_ctl("start")
+            if ok:
+                self.started_by_us = True
+                for _ in range(25):
+                    if NMEA_SOCK.exists():
+                        break
+                    time.sleep(0.2)
+            GLib.idle_add(self._after_start_bg, ok, out)
+
+        def _after_start_bg(self, ok, out):
+            self.toggle_btn.set_sensitive(True)
+            if not ok:
+                self.lbl_status.set_text(f"启动失败: {out}")
+                return False
+            self.start_reader()
+            return False
+
+        def start_reader(self):
+            self.stop_evt.clear()
+            self.toggle_btn.set_label("停止定位")
+            ctx = self.toggle_btn.get_style_context()
+            ctx.remove_class("suggested-action")
+            ctx.add_class("destructive-action")
+            self.lbl_status.set_text("正在连接数据源...")
+            self.thread = threading.Thread(target=self._reader_loop, daemon=True)
+            self.thread.start()
+
+        def stop_reader(self):
+            self.stop_evt.set()
+            if self.reader:
+                self.reader.close()
+
+        def _set_stopped_ui(self, status_text):
+            self.toggle_btn.set_label("启动定位")
+            ctx = self.toggle_btn.get_style_context()
+            ctx.remove_class("destructive-action")
+            ctx.add_class("suggested-action")
+            self.lbl_status.set_text(status_text)
+
+        def _reader_loop(self):
+            reader = NmeaReader(args.source)
+            self.reader = reader
+            try:
+                reader.open(timeout=3.0)
+                GLib.idle_add(self.lbl_status.set_text, f"已连接 ({reader.label})")
+                while not self.stop_evt.is_set():
+                    try:
+                        line = reader.readline()
+                    except socket.timeout:
+                        continue
+                    if line is None:
+                        break
+                    if not line.startswith("$") or not verify_checksum(line):
+                        continue
+                    self.state.feed(line)
+                    if not self.paused and match_filter(line, self.std_only, None):
+                        GLib.idle_add(self._push_line, line)
+                    else:
+                        GLib.idle_add(self._refresh_summary)
+            except Exception as exc:
+                GLib.idle_add(self._set_stopped_ui, f"读取断开: {exc}")
+            finally:
+                reader.close()
+
+        def _refresh_summary(self):
+            st = self.state
+            mode = FIX_MODE_NAMES.get(st.fix_mode, "?")
+            self.lbl_status.set_text(f"{mode} (Q={st.fix_quality})")
+            if st.fix_quality > 0 and st.lat is not None and st.lon is not None:
+                self.lbl_pos.set_text(f"{st.lat:.6f}, {st.lon:.6f}")
+            else:
+                self.lbl_pos.set_text("--")
+            alt = f"{st.alt_m:.1f} m" if st.alt_m is not None else "--"
+            spd = f"{st.speed_kmh:.1f} km/h" if st.speed_kmh is not None else "--"
+            self.lbl_alt_spd.set_text(f"{alt} / {spd}")
+            self.lbl_time.set_text(fmt_utc(st.utc_time, st.utc_date))
+            parts = []
+            for k, v in sorted(st.sats_in_view.items()):
+                name = CONSTELLATION_NAMES.get(k, k)
+                snrs = sorted((s for s in st.sats.get(k, {}).values() if s > 0), reverse=True)
+                top = f"(max {snrs[0]}dB)" if snrs else ""
+                parts.append(f"{name}:{v}{top}")
+            self.lbl_sats.set_text(f"用{st.sats_used} / {' '.join(parts) if parts else '可见0'}")
+            agc = "/".join(str(x) for x in st.agc) if st.agc else "--"
+            self.lbl_meta.set_text(f"{st.count} 条 | AGC {agc}")
+            return False
+
+        def _push_line(self, line):
+            self.lines.append(line)
+            self.textbuf.set_text("\n".join(self.lines))
+            end = self.textbuf.get_end_iter()
+            self.textview.scroll_to_iter(end, 0.0, False, 0.0, 1.0)
+            self._refresh_summary()
+            return False
+
+        def on_close(self, _win, _evt):
+            self.stop_reader()
+            if self.started_by_us:
+                run_gnss_ctl("stop")
+                self.started_by_us = False
+            return False
+
+    class NmeaApp(Gtk.Application):
+        def __init__(self):
+            super().__init__(application_id="org.rmx2111.NmeaViewer")
+
+        def do_activate(self):
+            win = self.props.active_window or NmeaWindow(self)
+            win.show_all()
+
+    return NmeaApp().run([])
+
+
+def main():
+    ap = argparse.ArgumentParser(description="RMX2111 NMEA 0183 reader (CLI + GTK3 GUI)")
+    ap.add_argument("--source", default="auto", help="auto|socket|gpsd|pty|-|FILE (default: auto)")
+    ap.add_argument("--raw", action="store_true", help="Print raw NMEA sentences only")
+    ap.add_argument("--parsed", action="store_true", help="Print 1 Hz parsed summary only")
+    ap.add_argument("--std-only", action="store_true", help="Skip vendor $PMTK* sentences")
+    ap.add_argument("--filter", default="", help="Comma-separated sentence types (e.g. GGA,RMC,GSV)")
+    ap.add_argument("--duration", type=float, default=0.0, help="Stop after N seconds")
+    ap.add_argument("--count", type=int, default=0, help="Stop after N output lines")
+    ap.add_argument("--log", default="", help="Append verified NMEA sentences to FILE")
+    ap.add_argument("--no-checksum", action="store_true", help="Do not drop bad-checksum lines")
+    ap.add_argument("--auto-start", action="store_true", help="Start rmx-gnss if stopped and stop on exit")
+    ap.add_argument("--gui", action="store_true", help="Launch touch-friendly GTK3 viewer")
+    args = ap.parse_args()
+
+    if args.gui:
+        sys.exit(run_gui(args))
+    sys.exit(run_cli(args))
+
+
+if __name__ == "__main__":
+    main()

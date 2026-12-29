@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NMEA Viewer
+Name[zh_CN]=NMEA 定位查看
+Comment=Read live GNSS NMEA 0183 sentences and satellite info
+Comment[zh_CN]=查看实时 GNSS NMEA 0183 报文与卫星信息
+Exec=/usr/local/bin/rmx-nmea --gui
+Icon=find-location
+Terminal=false
+Categories=System;Utility;Geography;
+X-Purism-FormFactor=Workstation;Mobile;
