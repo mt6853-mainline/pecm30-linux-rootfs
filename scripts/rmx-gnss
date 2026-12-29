@@ -106,6 +106,29 @@ def ensure_runtime():
     cfg_src = GNSS_ROOT / "vendor" / "etc" / "MNL_Config.xml"
     if cfg_src.exists() and not cfg.exists():
         cfg.symlink_to(cfg_src)
+    ensure_nvdata_ro()
+
+
+def ensure_nvdata_ro():
+    """Mount the factory nvdata partition strictly read-only (ro,noload)."""
+    nvdata_dev = Path("/dev/disk/by-partlabel/nvdata")
+    nvdata_mnt = Path("/mnt/vendor/nvdata")
+    if not nvdata_dev.exists() or os.path.ismount(nvdata_mnt):
+        return
+    try:
+        nvdata_mnt.mkdir(parents=True, exist_ok=True)
+        res = subprocess.run(
+            ["mount", "-o", "ro,noload", str(nvdata_dev), str(nvdata_mnt)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            print(
+                f"WARN: failed to mount {nvdata_dev} ro at {nvdata_mnt}: {res.stderr.strip()}",
+                file=sys.stderr,
+            )
+    except OSError as exc:
+        print(f"WARN: unable to mount nvdata ro: {exc}", file=sys.stderr)
 
 
 def send_hal(cmd: int, payload: bytes = b"") -> bool:
