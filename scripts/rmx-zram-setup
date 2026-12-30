@@ -1,0 +1,34 @@
+#!/bin/sh
+# rmx-zram-setup - Configure ZRAM compressed swap and mobile VM sysctls on RMX2111.
+#
+# Dual-kernel safe: exits cleanly if /sys/block/zram0 is unavailable.
+# Uses LZ4 by default for low-latency interactive UI (override with RMX_ZRAM_ALGO=zstd).
+set -eu
+
+ALGO="${RMX_ZRAM_ALGO:-lz4}"
+SIZE_BYTES="${RMX_ZRAM_BYTES:-}"
+
+if [ -z "$SIZE_BYTES" ]; then
+    # Default: ~50% of total RAM (e.g., ~3.7 GiB on 8 GiB RMX2111), aligned to 4 KiB
+    MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+    SIZE_BYTES=$(( (MEM_KB / 2) * 1024 ))
+fi
+
+if [ -d /sys/block/zram0 ]; then
+    # Only initialize if not already active as swap
+    if ! grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        if [ -w /sys/block/zram0/comp_algorithm ]; then
+            echo "$ALGO" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        fi
+        echo "$SIZE_BYTES" > /sys/block/zram0/disksize
+        mkswap /dev/zram0 >/dev/null
+        swapon -p 100 /dev/zram0
+        echo "[rmx-zram] enabled /dev/zram0 (${SIZE_BYTES} B, algo=$(cat /sys/block/zram0/comp_algorithm))"
+    fi
+fi
+
+# Apply tuned mobile VM parameters
+if [ -r /etc/sysctl.d/99-rmx-memory.conf ]; then
+    sysctl -q -p /etc/sysctl.d/99-rmx-memory.conf || true
+fi
