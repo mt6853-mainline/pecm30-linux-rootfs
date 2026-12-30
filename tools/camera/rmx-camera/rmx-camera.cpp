@@ -484,9 +484,10 @@ public:
 		char cmd[1024];
 		std::snprintf(cmd, sizeof(cmd),
 			      "/usr/bin/ffmpeg -y -loglevel error "
-			      "-f rawvideo -pix_fmt nv12 -s %dx%d -r %d -i -%s "
-			      "-c:v %s -b:v %dM -g %d -pix_fmt nv12 -movflags +faststart \"%s\"",
-			      w, h, fps, vf.c_str(), enc.c_str(), bitrateMbps, fps, path.c_str());
+			      "-use_wallclock_as_timestamps 1 "
+			      "-f rawvideo -pix_fmt nv12 -s %dx%d -i -%s "
+			      "-vsync vfr -c:v %s -b:v %dM -g %d -pix_fmt nv12 -movflags +faststart \"%s\"",
+			      w, h, vf.c_str(), enc.c_str(), bitrateMbps, fps, path.c_str());
 
 		FILE *pipe = popen(cmd, "w");
 		if (!pipe)
