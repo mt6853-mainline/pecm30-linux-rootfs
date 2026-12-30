@@ -60,7 +60,7 @@ fi
 if [ "${RMX_MPV_SW:-0}" = "1" ]; then
     VD_OPT=""
 elif [ "$IS_PANFROST" -eq 1 ] && [ -e /dev/vcu ]; then
-    VD_OPT="--vd=h264_v4l2m2m,hevc_v4l2m2m,"
+    VD_OPT="--vd=h264_v4l2m2m,hevc_v4l2m2m,vp9_v4l2m2m,vp8_v4l2m2m,"
 elif [ "$IS_PANFROST" -eq 0 ] && [ -r "$SHIM" ]; then
     VD_OPT="--vd=h264_v4l2m2m,hevc_v4l2m2m,"
 else
