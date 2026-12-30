@@ -34,11 +34,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -367,6 +369,39 @@ bool saveFrameJpeg(const FrameData &f, const std::string &path, int quality = 92
 	return true;
 }
 
+std::string videoOutputPath()
+{
+	const char *home = std::getenv("HOME");
+	fs::path dir = fs::path(home ? home : "/tmp") / "Videos" / "Camera";
+	fs::create_directories(dir);
+	std::time_t now = std::time(nullptr);
+	std::tm tm{};
+	localtime_r(&now, &tm);
+	char name[64];
+	std::snprintf(name, sizeof(name), "VID_%04d%02d%02d_%02d%02d%02d.mp4",
+		      tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+		      tm.tm_hour, tm.tm_min, tm.tm_sec);
+	return (dir / name).string();
+}
+
+void frameToLinearNv12(const FrameData &f, std::vector<uint8_t> &nv12)
+{
+	size_t yBytes = static_cast<size_t>(f.width) * f.height;
+	size_t cW = (f.width + 1) / 2;
+	size_t cH = (f.height + 1) / 2;
+	nv12.resize(yBytes + static_cast<size_t>(f.width) * cH);
+	std::memcpy(nv12.data(), f.y.data(), yBytes);
+	uint8_t *dst = nv12.data() + yBytes;
+	if (f.layout == YuvLayout::NV12) {
+		std::memcpy(dst, f.uv.data(), static_cast<size_t>(f.width) * cH);
+	} else {
+		for (size_t i = 0; i < cW * cH; ++i) {
+			dst[i * 2 + 0] = f.u[i];
+			dst[i * 2 + 1] = f.v[i];
+		}
+	}
+}
+
 class CameraEngine {
 public:
 	CameraEngine()
@@ -398,12 +433,109 @@ public:
 
 	~CameraEngine()
 	{
+		stopRecording();
 		stop();
 		cm_->stop();
 	}
 
 	const std::vector<CamInfo> &cameras() const { return cameras_; }
 	int activeIndex() const { return activeIdx_; }
+	bool isRecording() const { return recording_.load(); }
+	uint64_t recordedFrames() const { return recFrames_.load(); }
+	std::string recordingPath()
+	{
+		std::lock_guard<std::mutex> lk(recMutex_);
+		return recPath_;
+	}
+
+	bool startRecording(const std::string &path, const std::string &codec = "h264",
+			    int fps = 30, int bitrateMbps = 4)
+	{
+		if (activeIdx_ < 0 || !activeCam_ || recording_.load())
+			return false;
+		if (!config_ || config_->empty())
+			return false;
+
+		const StreamConfiguration &cfg = config_->at(0);
+		int w = static_cast<int>(cfg.size.width) & ~1;
+		int h = static_cast<int>(cfg.size.height) & ~1;
+		if (w <= 0 || h <= 0)
+			return false;
+
+		/* MT6853 VENC caps coded height at 1088 (width 1920). Scale down
+		 * proportionally when the camera stream exceeds that so we never
+		 * get silently cropped to 1600x1088.
+		 */
+		int encW = w;
+		int encH = h;
+		if (encW > 1920 || encH > 1088) {
+			double scale = std::min(1280.0 / encW, 960.0 / encH);
+			encW = std::max(160, (static_cast<int>(std::lround(encW * scale)) + 8) & ~15);
+			encH = std::max(128, (static_cast<int>(std::lround(encH * scale)) + 8) & ~15);
+		}
+		std::string vf;
+		if (encW != w || encH != h)
+			vf = " -vf scale=" + std::to_string(encW) + ":" +
+			     std::to_string(encH) + ":flags=fast_bilinear";
+
+		std::string enc = (codec == "hevc" || codec == "h265")
+					  ? "hevc_v4l2m2m"
+					  : "h264_v4l2m2m";
+		char cmd[1024];
+		std::snprintf(cmd, sizeof(cmd),
+			      "/usr/bin/ffmpeg -y -loglevel error "
+			      "-f rawvideo -pix_fmt nv12 -s %dx%d -r %d -i -%s "
+			      "-c:v %s -b:v %dM -g %d -pix_fmt nv12 -movflags +faststart \"%s\"",
+			      w, h, fps, vf.c_str(), enc.c_str(), bitrateMbps, fps, path.c_str());
+
+		FILE *pipe = popen(cmd, "w");
+		if (!pipe)
+			return false;
+
+		{
+			std::lock_guard<std::mutex> lk(recMutex_);
+			recPipe_ = pipe;
+			recPath_ = path;
+			recQueue_.clear();
+			recStop_ = false;
+			recFrames_ = 0;
+			recStartTime_ = std::chrono::steady_clock::now();
+		}
+		recording_ = true;
+		recThread_ = std::thread(&CameraEngine::recordLoop, this);
+		return true;
+	}
+
+	bool stopRecording()
+	{
+		if (!recording_.exchange(false))
+			return false;
+		{
+			std::lock_guard<std::mutex> lk(recMutex_);
+			recStop_ = true;
+		}
+		recCv_.notify_all();
+		if (recThread_.joinable())
+			recThread_.join();
+		int rc = -1;
+		{
+			std::lock_guard<std::mutex> lk(recMutex_);
+			if (recPipe_) {
+				rc = pclose(recPipe_);
+				recPipe_ = nullptr;
+			}
+		}
+		return rc == 0 && recFrames_.load() > 0;
+	}
+
+	int recordingSeconds()
+	{
+		if (!recording_.load())
+			return 0;
+		auto now = std::chrono::steady_clock::now();
+		return static_cast<int>(
+			std::chrono::duration_cast<std::chrono::seconds>(now - recStartTime_).count());
+	}
 
 	bool startViewfinder(int idx)
 	{
@@ -419,6 +551,7 @@ public:
 	{
 		if (activeIdx_ < 0 || activeIdx_ >= static_cast<int>(cameras_.size()))
 			return false;
+		stopRecording();
 		int idx = activeIdx_;
 		stop();
 		stillMode_ = true;
@@ -450,6 +583,7 @@ public:
 	{
 		if (!activeCam_)
 			return;
+		stopping_ = true;
 		activeCam_->stop();
 		activeCam_->requestCompleted.disconnect(this, &CameraEngine::onRequestComplete);
 		requests_.clear();
@@ -458,6 +592,7 @@ public:
 		config_.reset();
 		activeCam_->release();
 		activeCam_.reset();
+		stopping_ = false;
 	}
 
 	void triggerFocus(double normX, double normY)
@@ -566,6 +701,7 @@ private:
 		}
 
 		stillDone_ = false;
+		stopping_ = false;
 		afState_ = 0;
 		activeCam_->requestCompleted.connect(this, &CameraEngine::onRequestComplete);
 
@@ -609,6 +745,13 @@ private:
 				FrameData fd;
 				if (extractFrame(it->second, cfg, info.rotation, info.front,
 						 ++seq_, fd)) {
+					if (recording_.load()) {
+						std::lock_guard<std::mutex> rk(recMutex_);
+						if (!recStop_ && recQueue_.size() < 6) {
+							recQueue_.push_back(fd);
+							recCv_.notify_one();
+						}
+					}
 					std::lock_guard<std::mutex> lk(frameMutex_);
 					frame_ = std::move(fd);
 					hasFrame_ = true;
@@ -616,7 +759,7 @@ private:
 			}
 		}
 
-		if (stillMode_ && stillDone_.load())
+		if (stopping_.load() || (stillMode_ && stillDone_.load()))
 			return;
 
 		req->reuse(Request::ReuseBuffers);
@@ -646,6 +789,7 @@ private:
 	int stillFrames_ = 0;
 	std::atomic<bool> stillDone_{ false };
 	std::atomic<bool> stillSaved_{ false };
+	std::atomic<bool> stopping_{ false };
 	std::string stillPath_;
 
 	std::mutex frameMutex_;
@@ -654,10 +798,47 @@ private:
 	std::string lastSize_;
 	uint64_t seq_ = 0;
 
+	void recordLoop()
+	{
+		std::vector<uint8_t> nv12;
+		while (true) {
+			FrameData f;
+			FILE *pipe = nullptr;
+			{
+				std::unique_lock<std::mutex> lk(recMutex_);
+				recCv_.wait(lk, [&]() {
+					return recStop_ || !recQueue_.empty();
+				});
+				if (recQueue_.empty())
+					break;
+				f = std::move(recQueue_.front());
+				recQueue_.pop_front();
+				pipe = recPipe_;
+			}
+			if (!pipe)
+				continue;
+			frameToLinearNv12(f, nv12);
+			size_t written = std::fwrite(nv12.data(), 1, nv12.size(), pipe);
+			if (written == nv12.size())
+				recFrames_.fetch_add(1);
+		}
+	}
+
 	std::mutex ctrlMutex_;
 	bool pendingFocus_ = false;
 	Rectangle pendingFocusRect_;
 	std::atomic<int> afState_{ 0 };
+
+	std::atomic<bool> recording_{ false };
+	std::atomic<uint64_t> recFrames_{ 0 };
+	std::mutex recMutex_;
+	std::condition_variable recCv_;
+	std::deque<FrameData> recQueue_;
+	bool recStop_ = false;
+	FILE *recPipe_ = nullptr;
+	std::string recPath_;
+	std::chrono::steady_clock::time_point recStartTime_;
+	std::thread recThread_;
 };
 
 /* ---------- GLSL ES 2.0 YUV Preview Renderer ---------- */
@@ -725,6 +906,7 @@ struct AppState {
 	GtkWidget *focusOverlay = nullptr;
 	GtkWidget *statusLabel = nullptr;
 	GtkWidget *shutterBtn = nullptr;
+	GtkWidget *recordBtn = nullptr;
 	std::vector<GtkWidget *> camBtns;
 	bool torchOn = false;
 	std::atomic<bool> capturing{ false };
@@ -919,6 +1101,12 @@ void updateCamButtons(AppState *app)
 	if (active >= 0 && app->statusLabel) {
 		std::string txt = app->engine->cameras()[active].label + " · " +
 				  app->engine->statusText();
+		if (app->engine->isRecording()) {
+			int sec = app->engine->recordingSeconds();
+			char tbuf[32];
+			std::snprintf(tbuf, sizeof(tbuf), "  ● %02d:%02d", sec / 60, sec % 60);
+			txt += tbuf;
+		}
 		gtk_label_set_text(GTK_LABEL(app->statusLabel), txt.c_str());
 	}
 }
@@ -942,6 +1130,8 @@ gboolean onFrameTick(gpointer userData)
 		}
 		if (app->focusVisible)
 			gtk_widget_queue_draw(app->focusOverlay);
+		if (app->engine->isRecording())
+			updateCamButtons(app);
 	}
 	return G_SOURCE_CONTINUE;
 }
@@ -966,6 +1156,8 @@ gboolean onCaptureDone(gpointer data)
 	} else {
 		showToast(app, "拍照失败");
 	}
+	if (app->recordBtn)
+		gtk_widget_set_sensitive(app->recordBtn, TRUE);
 	updateCamButtons(app);
 	delete r;
 	return G_SOURCE_REMOVE;
@@ -974,9 +1166,11 @@ gboolean onCaptureDone(gpointer data)
 void onShutter(GtkButton *, gpointer userData)
 {
 	auto *app = static_cast<AppState *>(userData);
-	if (app->capturing.exchange(true))
+	if (app->engine->isRecording() || app->capturing.exchange(true))
 		return;
 	gtk_widget_set_sensitive(app->shutterBtn, FALSE);
+	if (app->recordBtn)
+		gtk_widget_set_sensitive(app->recordBtn, FALSE);
 	std::string outPath = photoOutputPath();
 	std::thread([app, outPath]() {
 		bool ok = app->engine->captureStill(outPath);
@@ -985,10 +1179,52 @@ void onShutter(GtkButton *, gpointer userData)
 	}).detach();
 }
 
-void onSwitchCam(GtkButton *btn, gpointer userData)
+void onRecordToggle(GtkButton *, gpointer userData)
 {
 	auto *app = static_cast<AppState *>(userData);
 	if (app->capturing.load())
+		return;
+	if (app->engine->isRecording()) {
+		std::string path = app->engine->recordingPath();
+		gtk_widget_set_sensitive(app->recordBtn, FALSE);
+		std::thread([app, path]() {
+			bool ok = app->engine->stopRecording();
+			g_idle_add([](gpointer data) -> gboolean {
+				auto *r = static_cast<CaptureResult *>(data);
+				AppState *a = r->app;
+				gtk_widget_set_sensitive(a->recordBtn, TRUE);
+				gtk_widget_set_sensitive(a->shutterBtn, TRUE);
+				gtk_widget_remove_css_class(a->recordBtn, "recording");
+				for (auto *b : a->camBtns)
+					gtk_widget_set_sensitive(b, TRUE);
+				if (r->ok)
+					showToast(a, "已保存录像: " + fs::path(r->path).filename().string());
+				else
+					showToast(a, "录像保存失败");
+				updateCamButtons(a);
+				delete r;
+				return G_SOURCE_REMOVE;
+			}, new CaptureResult{ app, path, ok });
+		}).detach();
+	} else {
+		std::string path = videoOutputPath();
+		if (app->engine->startRecording(path, "h264", 30, 4)) {
+			gtk_widget_add_css_class(app->recordBtn, "recording");
+			gtk_widget_set_sensitive(app->shutterBtn, FALSE);
+			for (auto *b : app->camBtns)
+				gtk_widget_set_sensitive(b, FALSE);
+			showToast(app, "开始录像 (H.264 硬件编码)");
+			updateCamButtons(app);
+		} else {
+			showToast(app, "启动录像失败");
+		}
+	}
+}
+
+void onSwitchCam(GtkButton *btn, gpointer userData)
+{
+	auto *app = static_cast<AppState *>(userData);
+	if (app->capturing.load() || app->engine->isRecording())
 		return;
 	int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "cam-idx"));
 	app->engine->startViewfinder(idx);
@@ -1044,6 +1280,9 @@ void onActivate(GtkApplication *gtkApp, gpointer userData)
 		".shutter { border-radius: 999px; min-width: 72px; min-height: 72px; "
 		"background: white; border: 4px solid rgba(255,255,255,0.55); }"
 		".shutter:active { background: #cccccc; }"
+		".rec-btn { border-radius: 999px; min-width: 48px; min-height: 48px; "
+		"background: #c01c28; color: white; border: 2px solid rgba(255,255,255,0.5); }"
+		".rec-btn.recording { background: #e01b24; border: 4px solid white; }"
 		".cam-pill { border-radius: 999px; padding: 4px 10px; font-size: 13px; }"
 		".overlay-bar { background: rgba(0,0,0,0.45); }",
 		-1);
@@ -1151,6 +1390,13 @@ void onActivate(GtkApplication *gtkApp, gpointer userData)
 	g_signal_connect(app->shutterBtn, "clicked", G_CALLBACK(onShutter), app);
 	gtk_box_append(GTK_BOX(bottom), app->shutterBtn);
 
+	app->recordBtn = gtk_button_new_from_icon_name("media-record-symbolic");
+	gtk_widget_add_css_class(app->recordBtn, "rec-btn");
+	gtk_widget_set_valign(app->recordBtn, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(app->recordBtn, "开始/停止硬件编码录像 (H.264)");
+	g_signal_connect(app->recordBtn, "clicked", G_CALLBACK(onRecordToggle), app);
+	gtk_box_append(GTK_BOX(bottom), app->recordBtn);
+
 	GtkWidget *flipBtn = gtk_button_new_from_icon_name("camera-switch-symbolic");
 	gtk_widget_set_hexpand(flipBtn, TRUE);
 	gtk_widget_set_halign(flipBtn, GTK_ALIGN_END);
@@ -1172,8 +1418,10 @@ void onActivate(GtkApplication *gtkApp, gpointer userData)
 void onSignal(int)
 {
 	setTorch(false);
-	if (gApp && gApp->engine)
+	if (gApp && gApp->engine) {
+		gApp->engine->stopRecording();
 		gApp->engine->stop();
+	}
 	std::_Exit(0);
 }
 
@@ -1182,13 +1430,22 @@ void onSignal(int)
 int main(int argc, char **argv)
 {
 	std::string testShot;
+	std::string testVideo;
 	std::string wantCam = "s5kgm1st";
+	std::string codec = "h264";
+	int videoSec = 3;
 	for (int i = 1; i < argc; ++i) {
 		std::string arg = argv[i];
 		if (arg == "--test-shot" && i + 1 < argc)
 			testShot = argv[++i];
+		else if (arg == "--test-video" && i + 1 < argc)
+			testVideo = argv[++i];
 		else if (arg == "--camera" && i + 1 < argc)
 			wantCam = argv[++i];
+		else if (arg == "--codec" && i + 1 < argc)
+			codec = argv[++i];
+		else if (arg == "--duration" && i + 1 < argc)
+			videoSec = std::max(1, std::atoi(argv[++i]));
 	}
 
 	AppState app;
@@ -1229,11 +1486,46 @@ int main(int argc, char **argv)
 		return ok ? 0 : 4;
 	}
 
+	if (!testVideo.empty()) {
+		const auto &cams = app.engine->cameras();
+		int idx = -1;
+		for (size_t i = 0; i < cams.size(); ++i) {
+			if (cams[i].model == wantCam) {
+				idx = static_cast<int>(i);
+				break;
+			}
+		}
+		if (idx < 0 && !cams.empty())
+			idx = 0;
+		if (idx < 0) {
+			std::cerr << "No cameras found\n";
+			return 2;
+		}
+		if (!app.engine->startViewfinder(idx)) {
+			std::cerr << "Failed to start viewfinder\n";
+			return 3;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		if (!app.engine->startRecording(testVideo, codec, 30, 4)) {
+			std::cerr << "Failed to start recording\n";
+			return 4;
+		}
+		std::this_thread::sleep_for(std::chrono::seconds(videoSec));
+		bool ok = app.engine->stopRecording();
+		app.engine->stop();
+		std::cout << "test-video camera=" << cams[idx].model
+			  << " codec=" << codec
+			  << " frames=" << app.engine->recordedFrames()
+			  << " path=" << testVideo << " ok=" << (ok ? 1 : 0) << "\n";
+		return ok ? 0 : 5;
+	}
+
 	AdwApplication *adw = adw_application_new("org.mt6853.RmxCamera",
 						  G_APPLICATION_DEFAULT_FLAGS);
 	g_signal_connect(adw, "activate", G_CALLBACK(onActivate), &app);
 	int rc = g_application_run(G_APPLICATION(adw), argc, argv);
 	setTorch(false);
+	app.engine->stopRecording();
 	app.engine->stop();
 	g_object_unref(adw);
 	return rc;
